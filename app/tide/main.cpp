@@ -1,0 +1,528 @@
+// Minimal entry point so the project builds
+#include "screen.h"
+#include "winmgr.h"
+#include "view.h"
+#include "menu.h"
+#include "keys.h"
+#include "message_box.h"
+#include "input_dialog.h"
+#include "file_dialog.h"
+#include "find_dialog.h"
+#include "select_dialog.h"
+#include "config.h"
+#include "state.h"
+#include "cmake_project.h"
+#include "project_pane.h"
+#include "output_view.h"
+#include "build_job.h"
+#include "lsp_client.h"
+#include <array>
+#include <cstdio>
+#include <filesystem>
+
+const char* key_names[] = {
+	"UP", "DOWN", "LEFT", "RIGHT", "PAGEUP", "PAGEDOWN", 
+	"HOME", "END", "INSERT", "DELETE",
+	"ENTER", "BACKSPACE", 
+	"F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"
+};
+
+const char* modifiers[] = {
+	"", "SHIFT", "CTRL", "ALT"
+};
+
+int combinations()
+{
+	std::ofstream f("/tmp/combinations.txt");
+	int mod_count = sizeof(modifiers)/sizeof(const char*);
+	int key_count = sizeof(key_names)/sizeof(const char*);
+	for(int mi=0;mi<mod_count;++mi)
+	{
+		for(int ki=0;ki<key_count;++ki)
+		{
+			Screen::goto_xy(0, 0);
+			std::ostringstream os;
+			if (mi>0) os << modifiers[mi] << "_";
+			os << key_names[ki];
+			xstring name = os.str();
+			Screen::print(name.c_str());
+			int key = Screen::get_key();
+			xstring received_name = get_key_name(key);
+			f << "Key " << name << " = get_key(\"" << received_name << "\"\n";
+		}
+	}
+	return 0;
+}
+
+int print_keys()
+{
+	Screen::goto_xy(0, 0);
+	Screen::print("Press keys (ESC to quit):\n");
+	while (true)
+	{
+		int key = Screen::get_key();
+		if (key == 27) // ESC key
+			break;
+
+		Screen::goto_xy(0, 2);
+		std::ostringstream os;
+		os << "Key code: " << key << "    0x" << std::hex << key << std::dec << " " << Screen::get_key_name(key) << "              ";
+		Screen::print(os.str().c_str());
+	}
+	return 0;
+}
+
+using AddTabFor  = std::function<void(const std::filesystem::path&)>;
+using SaveTabsFn = std::function<void()>;
+
+// True if the given View is a fresh scratch buffer: no associated path and
+// no content. Used to drop the implicit empty tab when the user opens a real
+// file as their first action.
+static bool is_blank_unnamed(const std::shared_ptr<View>& view)
+{
+	if (!view) return false;
+	auto doc = view->get_document();
+	if (!doc) return false;
+	if (!doc->get_path().empty()) return false;
+	if (doc->get_line_count() == 0) return true;
+	if (doc->get_line_count() == 1 && doc->get_line(0).empty()) return true;
+	return false;
+}
+
+MenuPtr create_sample_menubar(WindowManager& winmgr, bool& quit_flag,
+	std::shared_ptr<OutputView> output_view,
+	std::shared_ptr<BuildJob>& current_build,
+	AddTabFor add_tab_for, SaveTabsFn save_open_tabs)
+{
+	auto menubar = std::make_shared<Menu>(false);
+
+	auto show_msg = [&winmgr](const xstring& title, const xstring& body,
+		MessageBox::Type type, std::function<void(int)> on_done = {})
+	{
+		auto box = std::make_shared<MessageBox>(title, body, type);
+		if (on_done) box->set_on_done(std::move(on_done));
+		winmgr.set_modal_drawable(box);
+	};
+
+	auto add_item = [](MenuPtr menu, const xstring& text,
+		const std::string& id, const xstring& default_shortcut,
+		const CallbackFunction& cb)
+	{
+		MenuItem mi(text, cb);
+		mi.set_shortcut(config_shortcut(id, default_shortcut));
+		menu->add_item(mi);
+	};
+
+	auto file_menu = std::make_shared<Menu>();
+	file_menu->set_title("File");
+	add_item(file_menu, "&New", "file.new", "Ctrl+N", [add_tab_for]() {
+		add_tab_for(std::filesystem::path());
+	});
+	add_item(file_menu, "&Open", "file.open", "Ctrl+O",
+		[&winmgr, add_tab_for, show_msg]() {
+		auto dlg = std::make_shared<FileDialog>("Open a File",
+			FileDialog::OPEN, std::filesystem::path(), "*");
+		dlg->set_on_done([dlg, add_tab_for, show_msg](int r) {
+			if (r == FileDialog::RESULT_OK)
+			{
+				auto sel = dlg->selected_path();
+				if (std::filesystem::is_regular_file(sel))
+					add_tab_for(sel);
+				else
+					show_msg("Error", "Not a regular file: " + sel.string(),
+						MessageBox::OK);
+			}
+		});
+		winmgr.set_modal_drawable(dlg);
+	});
+
+	auto active_doc = [&winmgr]() -> DocumentPtr {
+		auto editor_window = winmgr.find_window("Editor");
+		if (!editor_window) return nullptr;
+		auto view = std::dynamic_pointer_cast<View>(editor_window->active_tab());
+		return view ? view->get_document() : nullptr;
+	};
+
+	auto save_as_dialog = [&winmgr, show_msg](DocumentPtr doc) {
+		auto start_dir = doc && !doc->get_path().empty()
+			? doc->get_path().parent_path() : std::filesystem::path();
+		auto dlg = std::make_shared<FileDialog>("Save As",
+			FileDialog::SAVE, start_dir, "*");
+		dlg->set_request_modal([&winmgr](DrawablePtr d) { winmgr.push_modal(d); });
+		dlg->set_on_done([dlg, doc, show_msg](int r) {
+			if (r == FileDialog::RESULT_OK && doc)
+			{
+				doc->save_as(dlg->selected_path());
+				show_msg("Saved", "Saved to: " + dlg->selected_path().string(),
+					MessageBox::OK);
+			}
+		});
+		winmgr.set_modal_drawable(dlg);
+	};
+
+	add_item(file_menu, "&Save", "file.save", "Ctrl+S",
+		[active_doc, save_as_dialog, show_msg]() {
+		auto doc = active_doc();
+		if (!doc)
+		{
+			show_msg("Error", "No active document.", MessageBox::OK);
+			return;
+		}
+		if (doc->get_path().empty())
+		{
+			save_as_dialog(doc);
+			return;
+		}
+		if (doc->save())
+			show_msg("Saved", "Saved to: " + doc->get_path().string(),
+				MessageBox::OK);
+		else
+			show_msg("Error", "Failed to save.", MessageBox::OK);
+	});
+	add_item(file_menu, "Save &as...", "file.save_as", xstring(),
+		[active_doc, save_as_dialog, show_msg]() {
+		auto doc = active_doc();
+		if (!doc)
+		{
+			show_msg("Error", "No active document.", MessageBox::OK);
+			return;
+		}
+		save_as_dialog(doc);
+	});
+	add_item(file_menu, "E&xit", "file.exit", "Ctrl+Q",
+		[show_msg, &quit_flag]() {
+		show_msg("Confirm", "Quit the application?", MessageBox::YES_NO,
+			[&quit_flag](int r) {
+				if (r == MessageBox::RESULT_YES) quit_flag = true;
+			});
+	});
+	menubar->add_item(MenuItem{"&File", file_menu});
+	auto active_view = [&winmgr]() -> std::shared_ptr<View> {
+		auto editor_window = winmgr.find_window("Editor");
+		if (!editor_window) return nullptr;
+		return std::dynamic_pointer_cast<View>(editor_window->active_tab());
+	};
+
+	auto edit_menu = std::make_shared<Menu>();
+	edit_menu->set_title("Edit");
+	add_item(edit_menu, "&Undo", "edit.undo", "Ctrl+Z", [active_view]() {
+		if (auto v = active_view()) v->undo();
+	});
+	add_item(edit_menu, "&Redo", "edit.redo", "Ctrl+Y", [active_view]() {
+		if (auto v = active_view()) v->redo();
+	});
+	add_item(edit_menu, "&Find...", "edit.find", "Ctrl+F",
+		[&winmgr, active_view, show_msg]() {
+		auto view = active_view();
+		if (!view)
+		{
+			show_msg("Error", "No active document.", MessageBox::OK);
+			return;
+		}
+		auto dlg = std::make_shared<FindDialog>(
+			view->last_search_term(), view->last_search_options());
+		dlg->set_on_done([dlg, view, show_msg](int r) {
+			if (r != FindDialog::RESULT_OK) return;
+			xstring term = dlg->term();
+			if (term.empty()) return;
+			if (!view->find_next(term, dlg->options()))
+				show_msg("Find", "Not found: " + term, MessageBox::OK);
+		});
+		winmgr.set_modal_drawable(dlg);
+	});
+	add_item(edit_menu, "Find &Next", "edit.find_next", "F3",
+		[active_view, show_msg]() {
+		auto view = active_view();
+		if (!view) return;
+		const xstring& term = view->last_search_term();
+		if (term.empty()) return;
+		if (!view->find_next(term, view->last_search_options()))
+			show_msg("Find", "Not found: " + term, MessageBox::OK);
+	});
+	menubar->add_item(MenuItem{"&Edit",edit_menu});
+
+	auto active_pane = [&winmgr]() -> std::shared_ptr<ProjectPane> {
+		auto win = winmgr.find_window("Project");
+		if (!win) return nullptr;
+		return std::dynamic_pointer_cast<ProjectPane>(win->active_tab());
+	};
+
+	auto build_menu = std::make_shared<Menu>();
+	build_menu->set_title("Build");
+	add_item(build_menu, "Set &Active Target", "build.set_active", "F4",
+		[active_pane, show_msg]() {
+			auto pane = active_pane();
+			if (!pane) { show_msg("Build", "No project pane.", MessageBox::OK); return; }
+			std::string name = pane->selected_target_name();
+			if (name.empty())
+			{
+				show_msg("Build", "Select a target row in the project pane first.",
+					MessageBox::OK);
+				return;
+			}
+			pane->set_active_target(name);
+		});
+	auto launch_build = [active_pane, output_view, &current_build, show_msg]
+		(const std::string& target_name)
+	{
+		if (current_build && !current_build->is_done())
+		{
+			show_msg("Build", "A build is already in progress.", MessageBox::OK);
+			return;
+		}
+		auto pane = active_pane();
+		if (!pane || !pane->project())
+		{
+			show_msg("Build", "No project loaded.", MessageBox::OK);
+			return;
+		}
+		std::string build_dir = pane->project()->build_dir().string();
+		std::string cmd = "cmake --build \"" + build_dir
+			+ "\" --target \"" + target_name + "\"";
+		if (output_view)
+			output_view->set_lines({xstring("$ " + cmd), xstring()});
+		// Wake the main loop periodically while the build runs so we can
+		// drain the pipe and stream output without blocking the UI.
+		Screen::set_input_timeout(50);
+		current_build = std::make_shared<BuildJob>(cmd, output_view);
+	};
+
+	add_item(build_menu, "&Build", "build.build", "Ctrl+B",
+		[active_pane, launch_build, show_msg]() {
+			auto pane = active_pane();
+			if (!pane)
+			{
+				show_msg("Build", "No project loaded.", MessageBox::OK);
+				return;
+			}
+			const std::string& target = pane->active_target();
+			if (target.empty())
+			{
+				show_msg("Build", "No active target. Pick one with Set Active Target.",
+					MessageBox::OK);
+				return;
+			}
+			launch_build(target);
+		});
+	add_item(build_menu, "&Clean", "build.clean", "F8",
+		[launch_build]() { launch_build("clean"); });
+	menubar->add_item(MenuItem{"&Build", build_menu});
+
+	auto window_menu = std::make_shared<Menu>();
+	window_menu->set_title("Window");
+	add_item(window_menu, "&Close", "window.close", "Ctrl+W",
+		[&winmgr, save_open_tabs]() {
+			auto editor = winmgr.find_window("Editor");
+			if (!editor) return;
+			editor->close_active_tab();
+			// Leaving the editor tab-less is awkward; replace with a fresh
+			// scratch buffer so the user has something to type into.
+			if (editor->tab_count() == 0)
+			{
+				auto doc = std::make_shared<Document>();
+				editor->add_tab(std::make_shared<View>(editor, doc));
+			}
+			save_open_tabs();
+		});
+	menubar->add_item(MenuItem{"&Window", window_menu});
+
+	menubar->calculate_rect(Point{0,0});
+	return menubar;
+}
+
+// Sets up a "Project" pane on the left if a CMake project is detected in CWD.
+// May push interactive dialogs (build-folder picker, patch-prompt) onto the
+// modal stack — the actual pane installation is finished inside callbacks
+// when user choices are required.
+static void setup_project_pane(WindowManager& winmgr, AddTabFor add_tab_for)
+{
+	namespace fs = std::filesystem;
+	const fs::path cwd = fs::current_path();
+	if (!CMakeProject::is_cmake_project(cwd)) return;
+
+	auto install_pane = [&winmgr, cwd, add_tab_for]
+		(const fs::path& build_dir)
+	{
+		auto proj = std::make_shared<CMakeProject>();
+		if (!proj->load(cwd, build_dir)) return;
+		CMakeProject::save_build_dir(cwd, build_dir);
+		auto win = std::make_shared<Window>("Project", Rect{0,0,0,0});
+		winmgr.add_left_pane(win, 25);
+		winmgr.screen_size_changed(Screen::get_size());
+		auto pane = std::make_shared<ProjectPane>(win, proj);
+		pane->set_on_open_file(add_tab_for);
+		win->add_tab(pane);
+	};
+
+	std::error_code ec;
+	auto saved = CMakeProject::load_saved_build_dir(cwd);
+	if (!saved.empty()
+		&& fs::is_regular_file(saved / "compile_commands.json", ec))
+	{
+		install_pane(saved);
+		return;
+	}
+
+	auto candidates = CMakeProject::find_build_dirs(cwd);
+	if (candidates.size() == 1)
+	{
+		install_pane(candidates.front());
+		return;
+	}
+	if (candidates.size() > 1)
+	{
+		std::vector<xstring> items;
+		items.reserve(candidates.size());
+		for (const auto& p : candidates)
+		{
+			auto rel = fs::relative(p, cwd, ec);
+			items.push_back(ec ? p.string() : rel.string());
+		}
+		auto cands_copy = candidates;
+		auto dlg = std::make_shared<SelectDialog>(
+			"Multiple build folders",
+			"Choose a build folder:",
+			std::move(items));
+		dlg->set_on_done([dlg, cands_copy, install_pane](int r) {
+			if (r != SelectDialog::RESULT_OK) return;
+			int idx = dlg->selected_index();
+			if (idx < 0 || idx >= int(cands_copy.size())) return;
+			install_pane(cands_copy[size_t(idx)]);
+		});
+		winmgr.set_modal_drawable(dlg);
+		return;
+	}
+
+	// Zero candidates — offer to patch CMakeLists.txt.
+	auto box = std::make_shared<MessageBox>(
+		"CMake project",
+		"No compile_commands.json found.\n"
+		"Add set(CMAKE_EXPORT_COMPILE_COMMANDS ON) to CMakeLists.txt?",
+		MessageBox::YES_NO);
+	box->set_on_done([cwd, &winmgr](int r) {
+		if (r != MessageBox::RESULT_YES) return;
+		bool ok = CMakeProject::patch_cmake_lists(cwd);
+		auto note = std::make_shared<MessageBox>(
+			ok ? "Done" : "Error",
+			ok ? "CMakeLists.txt updated. Re-run cmake to generate "
+				 "compile_commands.json, then restart tide."
+			   : "Failed to update CMakeLists.txt.",
+			MessageBox::OK);
+		winmgr.set_modal_drawable(note);
+	});
+	winmgr.set_modal_drawable(box);
+}
+
+int main() //int argc, char* argv[])
+{
+	Screen::initialize();
+	Screen::enable_mouse(true);
+	//return print_keys();
+	//return combinations();
+	WindowManager winmgr;
+	bool quit = false;
+	std::shared_ptr<BuildJob> current_build;
+
+	// LSP client. Best-effort start; if clangd isn't available the editor
+	// stays fully functional, just without semantic highlighting.
+	LspClient lsp;
+	lsp.set_change_debounce_ms(get_config().change_debounce_ms);
+	lsp.start(std::filesystem::current_path());
+
+	// Wire the Output window to a read-only OutputView so the Build menu has
+	// somewhere to dump cmake's output.
+	std::shared_ptr<OutputView> output_view;
+	winmgr.screen_size_changed(Screen::get_size());
+	if (auto output_window = winmgr.find_window("Output"))
+	{
+		output_view = std::make_shared<OutputView>(output_window, "Build Output");
+		output_window->add_tab(output_view);
+	}
+
+	// Snapshot the editor's currently-open files (those that have a path) and
+	// persist to state.json so the next launch can restore them.
+	auto save_open_tabs = [&winmgr]() {
+		auto editor = winmgr.find_window("Editor");
+		if (!editor) return;
+		std::vector<std::filesystem::path> files;
+		for (size_t i = 0; i < editor->tab_count(); ++i)
+		{
+			auto v = std::dynamic_pointer_cast<View>(editor->tab_at(i));
+			if (!v) continue;
+			auto doc = v->get_document();
+			if (!doc || doc->get_path().empty()) continue;
+			files.push_back(doc->get_path());
+		}
+		ui_state::set_open_files(files);
+	};
+
+	// add_tab_for(p) opens `p` (or a fresh scratch when empty) as a new tab.
+	// First, if the editor is showing only an untouched scratch buffer, drop
+	// it so the user-requested file replaces it instead of stacking on top.
+	auto add_tab_for = [&winmgr, &lsp, save_open_tabs](const std::filesystem::path& p) {
+		auto editor_window = winmgr.find_window("Editor");
+		if (!editor_window) return;
+		if (editor_window->tab_count() == 1)
+		{
+			auto v = std::dynamic_pointer_cast<View>(editor_window->active_tab());
+			if (v && is_blank_unnamed(v))
+				editor_window->close_active_tab();
+		}
+		auto doc = std::make_shared<Document>();
+		if (!p.empty()) doc->load(p.string());
+		editor_window->add_tab(
+			std::make_shared<View>(editor_window, doc, &lsp));
+		save_open_tabs();
+	};
+
+	auto menu = create_sample_menubar(winmgr, quit, output_view, current_build,
+		add_tab_for, save_open_tabs);
+	winmgr.set_menubar(menu);
+
+	// Try to attach a project pane; sync paths reconfigure layout immediately,
+	// async paths (build-folder pick / patch prompt) finish in their callbacks.
+	setup_project_pane(winmgr, add_tab_for);
+
+	// Re-open any files that were open the last time we ran, then ensure
+	// there's at least an empty scratch tab if nothing was restored.
+	for (const auto& p : ui_state::get_open_files())
+	{
+		if (std::filesystem::is_regular_file(p))
+			add_tab_for(p);
+	}
+	if (auto editor_window = winmgr.find_window("Editor");
+		editor_window && editor_window->tab_count() == 0)
+	{
+		auto doc = std::make_shared<Document>();
+		editor_window->add_tab(
+			std::make_shared<View>(editor_window, doc, &lsp));
+	}
+
+	// Whenever there's any background work — a build or a live LSP session —
+	// keep getch's timeout short so we tick frequently and stay responsive.
+	auto refresh_input_timeout = [&]() {
+		const bool need_ticks = (current_build && !current_build->is_done())
+			|| lsp.is_alive();
+		Screen::set_input_timeout(need_ticks ? 50 : -1);
+	};
+	refresh_input_timeout();
+
+	do
+	{
+		winmgr.draw();
+		lsp.poll();
+		if (current_build)
+		{
+			current_build->poll();
+			if (current_build->is_done())
+				current_build.reset();
+		}
+		refresh_input_timeout();
+		if (!winmgr.handle_keyboard()) break;
+	} while (!quit);
+
+	lsp.shutdown();
+	Screen::cleanup();
+	return 0;
+}
+
