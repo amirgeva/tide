@@ -107,6 +107,26 @@ static std::vector<xstring> unsaved_tab_names(WindowManager& winmgr)
 	return out;
 }
 
+// Save every dirty document that has a path (unnamed scratch buffers are
+// skipped: they cannot be saved without a Save As and don't take part in a
+// build). Returns the names of the tabs whose save failed.
+static std::vector<xstring> save_all_documents(WindowManager& winmgr)
+{
+	std::vector<xstring> failed;
+	auto editor = winmgr.find_window("Editor");
+	if (!editor) return failed;
+	for (size_t i = 0; i < editor->tab_count(); ++i)
+	{
+		auto v = std::dynamic_pointer_cast<View>(editor->tab_at(i));
+		if (!v) continue;
+		auto doc = v->get_document();
+		if (!doc || !doc->is_dirty() || doc->get_path().empty()) continue;
+		if (!doc->save())
+			failed.push_back(v->get_name());
+	}
+	return failed;
+}
+
 MenuPtr create_sample_menubar(WindowManager& winmgr, bool& quit_flag,
 	std::shared_ptr<OutputView> output_view,
 	std::shared_ptr<BuildJob>& current_build,
@@ -301,7 +321,7 @@ MenuPtr create_sample_menubar(WindowManager& winmgr, bool& quit_flag,
 			}
 			pane->set_active_target(name);
 		});
-	auto launch_build = [active_pane, output_view, &current_build, show_msg]
+	auto launch_build = [&winmgr, active_pane, output_view, &current_build, show_msg]
 		(const std::string& target_name)
 	{
 		if (current_build && !current_build->is_done())
@@ -313,6 +333,19 @@ MenuPtr create_sample_menubar(WindowManager& winmgr, bool& quit_flag,
 		if (!pane || !pane->project())
 		{
 			show_msg("Build", "No project loaded.", MessageBox::OK);
+			return;
+		}
+		// The build compiles what is on disk, so flush every edited file
+		// first; a file that cannot be written would silently build stale
+		// code, so refuse to start in that case.
+		auto failed = save_all_documents(winmgr);
+		if (!failed.empty())
+		{
+			xstring body = "Could not save: ";
+			for (size_t i = 0; i < failed.size(); ++i)
+				body += (i ? ", " : "") + failed[i];
+			body += "\nBuild not started.";
+			show_msg("Build", body, MessageBox::OK);
 			return;
 		}
 		std::string build_dir = pane->project()->build_dir().string();
