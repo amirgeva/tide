@@ -49,28 +49,7 @@ void Screen::initialize()
 	if (has_colors())
 	{
 		start_color();
-		const Config& cfg = get_config();
-		init_pair(PAIR_TEXT,            cfg.text.fg,            cfg.text.bg);
-		init_pair(PAIR_SELECTION,       cfg.selection.fg,       cfg.selection.bg);
-		init_pair(PAIR_MENU_TITLE,      cfg.menu_title.fg,      cfg.menu_title.bg);
-		init_pair(PAIR_MENU,            cfg.menu.fg,            cfg.menu.bg);
-		init_pair(PAIR_MENU_HOTKEY,     cfg.menu_hotkey.fg,     cfg.menu_hotkey.bg);
-		init_pair(PAIR_DIALOG,          cfg.dialog.fg,          cfg.dialog.bg);
-		init_pair(PAIR_DIALOG_INPUT,    cfg.dialog_input.fg,    cfg.dialog_input.bg);
-		init_pair(PAIR_BUTTON_NORMAL,   cfg.button_normal.fg,   cfg.button_normal.bg);
-		init_pair(PAIR_BUTTON_FOCUSED,  cfg.button_focused.fg,  cfg.button_focused.bg);
-		init_pair(PAIR_SHADOW,          cfg.shadow.fg,          cfg.shadow.bg);
-		init_pair(PAIR_TARGET,          cfg.target.fg,          cfg.target.bg);
-		init_pair(PAIR_ACTIVE_TARGET,   cfg.active_target.fg,   cfg.active_target.bg);
-		init_pair(PAIR_SYNTAX_TYPE,      cfg.syntax_type.fg,      cfg.syntax_type.bg);
-		init_pair(PAIR_SYNTAX_FUNCTION,  cfg.syntax_function.fg,  cfg.syntax_function.bg);
-		init_pair(PAIR_SYNTAX_MACRO,     cfg.syntax_macro.fg,     cfg.syntax_macro.bg);
-		init_pair(PAIR_SYNTAX_KEYWORD,   cfg.syntax_keyword.fg,   cfg.syntax_keyword.bg);
-		init_pair(PAIR_SYNTAX_NAMESPACE, cfg.syntax_namespace.fg, cfg.syntax_namespace.bg);
-		init_pair(PAIR_SYNTAX_MEMBER,    cfg.syntax_member.fg,    cfg.syntax_member.bg);
-		init_pair(PAIR_SYNTAX_COMMENT,   cfg.syntax_comment.fg,   cfg.syntax_comment.bg);
-		init_pair(PAIR_SYNTAX_STRING,    cfg.syntax_string.fg,    cfg.syntax_string.bg);
-		init_pair(PAIR_SYNTAX_NUMBER,    cfg.syntax_number.fg,    cfg.syntax_number.bg);
+		apply_colors(get_config());
 		attron(COLOR_PAIR(PAIR_TEXT));
 	}
 
@@ -187,6 +166,31 @@ void Screen::set_color_pair(short pairIndex)
 void Screen::define_color_pair(short pairIndex, short fg, short bg)
 {
 	init_pair(pairIndex, fg, bg);
+}
+
+void Screen::apply_colors(const Config& cfg)
+{
+	const int available = COLORS;
+	for (const auto& e : color_entries())
+	{
+		const ColorPair& cp = cfg.*(e.member);
+		init_pair(e.pair,
+			resolve_terminal_color(cfg, cp.fg, available),
+			resolve_terminal_color(cfg, cp.bg, available));
+	}
+	// Swatch pairs for Settings > Palette: slot colour as background, with a
+	// contrasting foreground so an index label stays readable on top.
+	for (short slot = 0; slot < PALETTE_SIZE; ++slot)
+	{
+		const short bg = resolve_terminal_color(cfg, slot, available);
+		const short fg = resolve_terminal_color(cfg, slot < 8 ? 7 : 0, available);
+		init_pair(short(PAIR_PALETTE_SWATCH_BASE + slot), fg, bg);
+	}
+}
+
+int Screen::color_count()
+{
+	return COLORS;
 }
 
 void Screen::enable_mouse(bool on)

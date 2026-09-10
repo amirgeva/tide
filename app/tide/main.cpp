@@ -9,6 +9,9 @@
 #include "file_dialog.h"
 #include "find_dialog.h"
 #include "select_dialog.h"
+#include "keyboard_dialog.h"
+#include "colors_dialog.h"
+#include "palette_dialog.h"
 #include "config.h"
 #include "state.h"
 #include "cmake_project.h"
@@ -119,13 +122,21 @@ MenuPtr create_sample_menubar(WindowManager& winmgr, bool& quit_flag,
 		winmgr.set_modal_drawable(box);
 	};
 
-	auto add_item = [](MenuPtr menu, const xstring& text,
+	// Every rebindable command is recorded here so Settings > Keyboard can
+	// list them. Shared with the Keyboard callback, which runs after this
+	// function has returned.
+	auto commands = std::make_shared<std::vector<ShortcutCommand>>();
+
+	auto add_item = [commands](MenuPtr menu, const xstring& text,
 		const std::string& id, const xstring& default_shortcut,
 		const CallbackFunction& cb)
 	{
 		MenuItem mi(text, cb);
+		mi.set_action_id(id);
 		mi.set_shortcut(config_shortcut(id, default_shortcut));
 		menu->add_item(mi);
+		commands->push_back({id, menu->get_title() + " > " + mi.get_text(),
+			xstring(), default_shortcut});
 	};
 
 	auto file_menu = std::make_shared<Menu>();
@@ -362,6 +373,77 @@ MenuPtr create_sample_menubar(WindowManager& winmgr, bool& quit_flag,
 			do_close();
 		});
 	menubar->add_item(MenuItem{"&Window", window_menu});
+
+	auto settings_menu = std::make_shared<Menu>();
+	settings_menu->set_title("Settings");
+	// The menubar owns this item, so hold it weakly to avoid a reference cycle.
+	std::weak_ptr<Menu> weak_menubar = menubar;
+	add_item(settings_menu, "&Keyboard...", "settings.keyboard", xstring(),
+		[&winmgr, show_msg, commands, weak_menubar]() {
+		auto menubar = weak_menubar.lock();
+		if (!menubar) return;
+		// Snapshot the live bindings so the dialog reflects any earlier edits.
+		std::vector<ShortcutCommand> current = *commands;
+		for (auto& c : current)
+			if (const MenuItem* item = menubar->find_action(c.id))
+				c.shortcut = item->shortcut_name();
+		auto dlg = std::make_shared<KeyboardDialog>(std::move(current));
+		dlg->set_on_done([dlg, show_msg, weak_menubar](int r) {
+			if (r != KeyboardDialog::RESULT_OK) return;
+			auto menubar = weak_menubar.lock();
+			if (!menubar) return;
+			// Apply live, then persist only the bindings that differ from the
+			// built-in defaults so config.json stays minimal.
+			std::map<std::string, xstring> overrides;
+			for (const auto& c : dlg->commands())
+			{
+				menubar->set_shortcut(c.id, c.shortcut);
+				if (c.shortcut != c.default_shortcut)
+					overrides[std::string(c.id)] = c.shortcut;
+			}
+			menubar->calculate_rect(Point{0,0});
+			if (!save_shortcuts(overrides))
+				show_msg("Error", "Shortcuts applied but could not be saved to "
+					+ get_config_file().string(), MessageBox::OK);
+		});
+		winmgr.set_modal_drawable(dlg);
+	});
+	add_item(settings_menu, "&Colors...", "settings.colors", xstring(),
+		[&winmgr, show_msg]() {
+		// The dialog previews edits live; keep the current palette so Cancel
+		// can put the terminal back exactly as it was.
+		const Config before = get_config();
+		auto dlg = std::make_shared<ColorsDialog>(before);
+		dlg->set_on_done([dlg, before, show_msg](int r) {
+			if (r != ColorsDialog::RESULT_OK)
+			{
+				Screen::apply_colors(before);
+				return;
+			}
+			if (!save_colors(dlg->config()))
+				show_msg("Error", "Colors applied but could not be saved to "
+					+ get_config_file().string(), MessageBox::OK);
+		});
+		winmgr.set_modal_drawable(dlg);
+	});
+	add_item(settings_menu, "&Palette...", "settings.palette", xstring(),
+		[&winmgr, show_msg]() {
+		const Config before = get_config();
+		auto dlg = std::make_shared<PaletteDialog>(before);
+		dlg->set_request_modal([&winmgr](DrawablePtr d) { winmgr.push_modal(d); });
+		dlg->set_on_done([dlg, before, show_msg](int r) {
+			if (r != PaletteDialog::RESULT_OK)
+			{
+				Screen::apply_colors(before);
+				return;
+			}
+			if (!save_colors(dlg->config()))
+				show_msg("Error", "Palette applied but could not be saved to "
+					+ get_config_file().string(), MessageBox::OK);
+		});
+		winmgr.set_modal_drawable(dlg);
+	});
+	menubar->add_item(MenuItem{"&Settings", settings_menu});
 
 	menubar->calculate_rect(Point{0,0});
 	return menubar;

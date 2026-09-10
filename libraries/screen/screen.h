@@ -2,6 +2,8 @@
 
 #include "types.h"
 
+struct Config;
+
 // Simple static-only wrapper around ncurses
 // All methods are static; initialize() must be called before use.
 // The library registers an automatic cleanup on process exit.
@@ -55,6 +57,14 @@ public:
 
 	// Define a color pair (pairIndex, fg, bg). Safe to call multiple times.
 	static void define_color_pair(short pairIndex, short fg, short bg);
+
+	// (Re)define every configurable pair from `cfg`. Takes effect on the next
+	// refresh, so it doubles as the live preview for Settings > Colors.
+	static void apply_colors(const Config& cfg);
+
+	// Number of colours the terminal supports (8, 16, 256...). Only
+	// meaningful after initialize(); -1 before that.
+	static int color_count();
 
 	// Enable or disable mouse event reporting. When enabled, mouse events
 	// arrive through get_key() as a sentinel value; check with is_mouse_key()

@@ -2,68 +2,8 @@
 #include "screen.h"
 #include "config.h"
 #include "keys.h"
+#include "shortcut.h"
 #include <cctype>
-#include <sstream>
-
-namespace
-{
-	// Parse a shortcut display like "Ctrl+O", "Alt+F4", "F3", "Esc" into the
-	// ncurses key value get_key() returns. Returns 0 on failure.
-	int parse_shortcut_key(const xstring& display)
-	{
-		if (display.empty()) return 0;
-		std::string s(display);
-		bool ctrl = false, alt = false, shift = false;
-		std::string tail;
-		std::stringstream ss(s);
-		std::string part;
-		std::vector<std::string> parts;
-		while (std::getline(ss, part, '+'))
-			parts.push_back(part);
-		if (parts.empty()) return 0;
-		for (size_t i = 0; i < parts.size() - 1; ++i)
-		{
-			std::string p = parts[i];
-			for (auto& c : p) c = char(std::tolower(static_cast<unsigned char>(c)));
-			if (p == "ctrl")  ctrl = true;
-			else if (p == "alt") alt = true;
-			else if (p == "shift") shift = true;
-		}
-		tail = parts.back();
-		if (tail.empty()) return 0;
-		(void)shift; // not used by terminal control sequences
-
-		// Function keys: "F1" .. "F24" (whatever ncurses recognises).
-		if (tail.size() >= 2 && (tail[0] == 'F' || tail[0] == 'f'))
-		{
-			int n = std::atoi(tail.c_str() + 1);
-			if (n > 0)
-			{
-				std::string name = "KEY_F(" + std::to_string(n) + ")";
-				Key k = get_key(name);
-				return k.is_valid() ? k.value() : 0;
-			}
-		}
-
-		if (tail.size() == 1)
-		{
-			char c = char(std::toupper(static_cast<unsigned char>(tail[0])));
-			if (alt && c >= 'A' && c <= 'Z')
-				return 160 + (c - 'A' + 1);
-			if (ctrl && c >= 'A' && c <= 'Z')
-				return c - 'A' + 1; // Ctrl+A=1 .. Ctrl+Z=26
-			return c;
-		}
-
-		std::string lower = tail;
-		for (auto& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
-		if (lower == "esc")    return 27;
-		if (lower == "tab")    return 9;
-		if (lower == "enter" || lower == "return") return 10;
-		if (lower == "space")  return ' ';
-		return 0;
-	}
-}
 
 void MenuItem::parse_text(const xstring& text)
 {
@@ -178,7 +118,7 @@ Size MenuItem::get_size() const
 void MenuItem::set_shortcut(const xstring& display)
 {
 	m_ShortcutName = display;
-	m_ShortcutKey  = parse_shortcut_key(display);
+	m_ShortcutKey  = shortcut_key_from_display(display);
 	if (m_ShortcutKey == 0) m_ShortcutName.clear();
 }
 
@@ -436,6 +376,41 @@ bool Menu::dispatch_shortcut(int key)
 		}
 	}
 	return false;
+}
+
+bool Menu::set_shortcut(const xstring& action_id, const xstring& display)
+{
+	for (auto& item : m_Items)
+	{
+		if (!item.action_id().empty() && item.action_id() == action_id)
+		{
+			item.set_shortcut(display);
+			m_BoundingRect.reset();
+			return true;
+		}
+		if (auto sub = item.get_submenu())
+		{
+			if (sub->set_shortcut(action_id, display))
+			{
+				m_BoundingRect.reset();
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+const MenuItem* Menu::find_action(const xstring& action_id) const
+{
+	for (const auto& item : m_Items)
+	{
+		if (!item.action_id().empty() && item.action_id() == action_id)
+			return &item;
+		if (auto sub = item.get_submenu())
+			if (const MenuItem* found = sub->find_action(action_id))
+				return found;
+	}
+	return nullptr;
 }
 
 void Menu::activate_menu_by_hotkey(char hotkey)

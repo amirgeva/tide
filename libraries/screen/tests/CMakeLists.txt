@@ -11,3 +11,7 @@ target_link_libraries(winmgr_tests PRIVATE screen Boost::serialization GTest::gt
 set_target_properties(winmgr_tests PROPERTIES FOLDER "tests")
 add_test(NAME winmgr_tests COMMAND winmgr_tests)
 
+add_executable(keyboard_tests shortcut_tests.cpp keyboard_dialog_tests.cpp colors_dialog_tests.cpp palette_dialog_tests.cpp)
+target_link_libraries(keyboard_tests PRIVATE screen Boost::serialization GTest::gtest GTest::gtest_main)
+set_target_properties(keyboard_tests PROPERTIES FOLDER "tests")
+add_test(NAME keyboard_tests COMMAND keyboard_tests)

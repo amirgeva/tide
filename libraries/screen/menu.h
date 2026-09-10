@@ -17,6 +17,7 @@ class MenuItem
 	char				m_Hotkey{0};
 	CallbackFunction	m_Callback;
 	MenuPtr				m_Submenu;
+	xstring				m_ActionId;
 	xstring				m_ShortcutName;
 	int					m_ShortcutKey{0};
 
@@ -32,6 +33,11 @@ public:
 	Size get_size() const;
 	void draw(ScreenBuffer& buf, const Rect& rect, bool vertical,
 		bool draw_submenus = true, bool highlighted = false) const;
+
+	// Stable identifier ("file.open") used to look the item up for shortcut
+	// configuration. Empty for items that aren't rebindable.
+	void set_action_id(const xstring& id) { m_ActionId = id; }
+	const xstring& action_id() const { return m_ActionId; }
 
 	// Attach a global shortcut to this item. `display` is shown right-aligned
 	// in vertical menus (e.g. "Ctrl+O"); the same string is parsed to derive
@@ -83,6 +89,12 @@ public:
 	// Recursively walk every menu item and trigger the first one whose
 	// configured shortcut matches `key`. Returns true on a match.
 	bool dispatch_shortcut(int key);
+
+	// Re-bind the item with the given action id (searching submenus) to
+	// `display` (empty clears). Returns false if no such item exists. The
+	// owner must call calculate_rect() afterwards since item widths change.
+	bool set_shortcut(const xstring& action_id, const xstring& display);
+	const MenuItem* find_action(const xstring& action_id) const;
 
 	// True after handle_key dispatched a key that triggered an item's callback.
 	// The owner (e.g. WindowManager) should observe this to close the modal.

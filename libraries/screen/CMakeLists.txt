@@ -21,6 +21,14 @@ add_library(screen STATIC
 	find_dialog.cpp
 	select_dialog.h
 	select_dialog.cpp
+	keyboard_dialog.h
+	keyboard_dialog.cpp
+	colors_dialog.h
+	colors_dialog.cpp
+	palette_dialog.h
+	palette_dialog.cpp
+	shortcut.h
+	shortcut.cpp
 	clipboard.h
 	clipboard.cpp
 )
