@@ -42,3 +42,8 @@
 
 .vscode/
 build/
+
+# Tool / per-checkout state
+.cache/
+.tide-project.json
+issues.txt

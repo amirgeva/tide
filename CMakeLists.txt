@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 project(tide LANGUAGES CXX)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Set C++ standard and enforce it
 set(CMAKE_CXX_STANDARD 17)
