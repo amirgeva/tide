@@ -39,7 +39,8 @@ FindDialog::FindDialog(const xstring& initial_term, const FindOptions& initial_o
 
 	m_CbCase = make_widget<Checkbox>(
 		Rect{inner_x, m_Rect.y + 4, inner_w, 1},
-		"&Case sensitive", initial_opts.case_sensitive);
+		// Hotkey on 's': 'C' is taken by the Cancel button.
+		"Case &sensitive", initial_opts.case_sensitive);
 	m_CbWord = make_widget<Checkbox>(
 		Rect{inner_x, m_Rect.y + 5, inner_w, 1},
 		"&Whole word", initial_opts.whole_word);

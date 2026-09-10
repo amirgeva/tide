@@ -182,7 +182,9 @@ namespace
 
 path get_config_directory()
 {
-	static const path home_dir = std::getenv("HOME");
+	// HOME may legitimately be unset (cron, sandboxes); constructing a path
+	// from nullptr is undefined behaviour, so degrade to a writable fallback.
+	static const path home_dir = std::getenv("HOME") ? std::getenv("HOME") : "/tmp";
 	static const path config_dir = home_dir / ".config" / "tide";
 	std::filesystem::create_directories(config_dir);
 	return config_dir;

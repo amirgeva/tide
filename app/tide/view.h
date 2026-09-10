@@ -71,6 +71,11 @@ private:
 
 	void on_delete_selection();
 	xstring get_selected_text() const;
+	// Ordered, non-empty selection bounds. Returns false when nothing is
+	// selected. m_StartSelection is the anchor and m_EndSelection follows
+	// the cursor, so they may be reversed for a leftward/upward selection;
+	// this normalises without touching them (Shift+arrow must keep the anchor).
+	bool selection_bounds(Point& lo, Point& hi) const;
 
 	// Internal selection deletion that does NOT push an undo command. Callers
 	// must already be inside an edit() scope so the surrounding command
@@ -85,12 +90,20 @@ private:
 
 	void apply_command(const EditCommand& cmd, bool forward);
 	void notify_lsp_changed();
+	// didOpen + initial semantic-tokens request for the current document path.
+	void lsp_open();
+	void lsp_close(const path& p);
 public:
 	View(const WindowPtr& window, const DocumentPtr& document,
 		LspClient* lsp = nullptr);
 	~View() override;
 
 	DocumentPtr get_document() const { return m_Document; }
+
+	// Must be called after the document's path changes (Save As) so the LSP
+	// session follows: closes `old_path` if it was open, opens the new one.
+	// Stale tokens from the old path are dropped.
+	void document_path_changed(const path& old_path);
 
 	// Search forward from the current cursor for `needle`. On a hit, moves
 	// the cursor to the end of the match, sets the selection over the match,

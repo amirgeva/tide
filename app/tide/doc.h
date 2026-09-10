@@ -6,14 +6,18 @@ class Document
 {
 	path					m_Path;
 	std::vector<xstring>	m_Lines;
+	bool					m_Dirty{false};
 public:
 	Document();
 
 	path get_path() const { return m_Path; }
+	// True once any mutator has run since the last load()/successful save().
+	bool is_dirty() const { return m_Dirty; }
+	void set_dirty(bool v) { m_Dirty = v; }
 
 	bool load(const path& filepath);
 	void save_as(const path& filepath);
-	bool save() const;
+	bool save();
 
 	const xstring& get_line(size_t index) const;
 	size_t get_line_count() const;

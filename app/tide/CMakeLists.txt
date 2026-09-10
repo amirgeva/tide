@@ -16,14 +16,11 @@ add_executable(tide
 	lsp_client.cpp
 )
 
-find_package(SDL2 REQUIRED)
-
 target_link_libraries(tide PRIVATE
 	screen
 	utils
 	serialization
 	keyboard
-	SDL2::SDL2
 )
 
 # Prefer imported target when available; otherwise fall back to ${Boost_LIBRARIES}

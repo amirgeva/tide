@@ -58,6 +58,10 @@ std::string LspClient::path_to_uri(const fs::path& p)
 bool LspClient::start(const fs::path& project_root, const std::string& program)
 {
 	if (m_Pid > 0) return true;
+	// A server that has exited leaves us writing into a pipe with no reader.
+	// Without this, that write() delivers SIGPIPE and kills the whole editor
+	// instead of surfacing EPIPE, which drain_writes() turns into m_Crashed.
+	::signal(SIGPIPE, SIG_IGN);
 	int in_pipe[2];
 	int out_pipe[2];
 	if (::pipe(in_pipe)  < 0) return false;
@@ -88,7 +92,10 @@ bool LspClient::start(const fs::path& project_root, const std::string& program)
 	::close(out_pipe[1]);
 	m_StdinFd  = in_pipe[1];
 	m_StdoutFd = out_pipe[0];
+	// Both ends non-blocking: reads are polled, and a write must never park
+	// the UI thread if the server stops draining its stdin.
 	set_nonblock(m_StdoutFd);
+	set_nonblock(m_StdinFd);
 	m_Pid = pid;
 
 	// initialize handshake
@@ -162,7 +169,8 @@ void LspClient::shutdown()
 {
 	if (m_Pid <= 0) return;
 	// Best-effort polite shutdown; the server may already be dead.
-	if (m_StdinFd >= 0)
+	// Only bother if it hasn't already been flagged as gone.
+	if (m_StdinFd >= 0 && !m_Crashed)
 	{
 		send_request("shutdown", json::value(json::object{}),
 			[](const json::value&, bool) {});
@@ -171,6 +179,7 @@ void LspClient::shutdown()
 		::close(m_StdinFd);
 		m_StdinFd = -1;
 	}
+	if (m_StdinFd >= 0) { ::close(m_StdinFd); m_StdinFd = -1; }
 	if (m_StdoutFd >= 0) { ::close(m_StdoutFd); m_StdoutFd = -1; }
 	int status = 0;
 	::waitpid(m_Pid, &status, WNOHANG);
@@ -213,7 +222,7 @@ int LspClient::send_request(const std::string& method, json::value params,
 
 void LspClient::drain_writes()
 {
-	if (m_StdinFd < 0) return;
+	if (m_StdinFd < 0 || m_Crashed) return;
 	while (!m_Send.empty())
 	{
 		ssize_t n = ::write(m_StdinFd, m_Send.data(), m_Send.size());
@@ -306,8 +315,23 @@ void LspClient::dispatch(const json::value& msg)
 			cb(result ? *result : json::value(), err);
 			return;
 		}
-		// Notification or request from server: ignore for now (apart from
-		// shutdown housekeeping the server may issue).
+		if (has_id && has_method)
+		{
+			// Server -> client request (e.g. window/workDoneProgress/create,
+			// client/registerCapability). We implement none of them, but a
+			// well-behaved client must still answer or the server may wait
+			// on the reply indefinitely. Decline with MethodNotFound.
+			json::object err;
+			err["code"]    = -32601;
+			err["message"] = "method not supported by client";
+			json::object reply;
+			reply["jsonrpc"] = "2.0";
+			reply["id"]      = idit->value();
+			reply["error"]   = std::move(err);
+			send_message(json::value(std::move(reply)));
+			return;
+		}
+		// Plain notification (publishDiagnostics, progress, ...): ignored.
 	}
 }
 
@@ -332,22 +356,7 @@ void LspClient::poll()
 			emit_did_change(kv.first);
 			// Refresh semantic tokens after the document settles.
 			if (d.tokens_cb)
-			{
-				auto cb = d.tokens_cb;
-				const std::string uri = kv.first;
-				json::object p;
-				p["textDocument"] = json::object{ {"uri", uri} };
-				send_request("textDocument/semanticTokens/full",
-					json::value(std::move(p)),
-					[this, cb](const json::value& result, bool err) {
-						if (err) return;
-						std::vector<SemanticToken> toks;
-						if (auto* obj = result.if_object())
-							if (auto* data = obj->if_contains("data"))
-								toks = decode_tokens(*data);
-						cb(std::move(toks));
-					});
-			}
+				send_tokens_request(kv.first);
 		}
 	}
 	drain_writes();
@@ -382,6 +391,24 @@ void LspClient::emit_did_change(const std::string& uri)
 	p["textDocument"]   = std::move(td);
 	p["contentChanges"] = std::move(changes);
 	send_notification("textDocument/didChange", json::value(std::move(p)));
+}
+
+void LspClient::send_tokens_request(const std::string& uri)
+{
+	json::object p;
+	p["textDocument"] = json::object{ {"uri", uri} };
+	send_request("textDocument/semanticTokens/full",
+		json::value(std::move(p)),
+		[this, uri](const json::value& result, bool err) {
+			if (err) return;
+			auto it = m_Docs.find(uri);
+			if (it == m_Docs.end() || !it->second.tokens_cb) return;
+			std::vector<SemanticToken> toks;
+			if (auto* obj = result.if_object())
+				if (auto* data = obj->if_contains("data"))
+					toks = decode_tokens(*data);
+			it->second.tokens_cb(std::move(toks));
+		});
 }
 
 void LspClient::did_open(const fs::path& file, const std::string& text)
@@ -423,20 +450,7 @@ void LspClient::request_semantic_tokens(const fs::path& file,
 	const std::string uri = path_to_uri(file);
 	auto& d = m_Docs[uri];
 	d.tokens_cb = cb;
-	auto fn = [this, uri, cb]() {
-		json::object p;
-		p["textDocument"] = json::object{ {"uri", uri} };
-		send_request("textDocument/semanticTokens/full",
-			json::value(std::move(p)),
-			[this, cb](const json::value& result, bool err) {
-				if (err) return;
-				std::vector<SemanticToken> toks;
-				if (auto* obj = result.if_object())
-					if (auto* data = obj->if_contains("data"))
-						toks = decode_tokens(*data);
-				cb(std::move(toks));
-			});
-	};
+	auto fn = [this, uri]() { send_tokens_request(uri); };
 	if (m_Initialized) fn();
 	else m_PendingInit.push_back(std::move(fn));
 }

@@ -23,8 +23,10 @@ template<typename T>
 inline xstring serialize_to_string(const T& obj)
 {
 	std::ostringstream os;
-	boost::archive::xml_oarchive ar(os);
-	serialize(ar, obj);
+	{
+		boost::archive::xml_oarchive ar(os);
+		ar & BOOST_SERIALIZATION_NVP(obj);
+	}
 	return xstring(os.str());
 }
 
@@ -34,7 +36,7 @@ inline T deserialize_from_string(const xstring& str)
 	T obj;
 	std::istringstream is(str);
 	boost::archive::xml_iarchive ar(is);
-	serialize(ar, obj);
+	ar & BOOST_SERIALIZATION_NVP(obj);
 	return obj;
 }
 

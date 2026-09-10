@@ -56,14 +56,6 @@ namespace
 			});
 		for (auto& c : node->children) sort_recursive(c.get());
 	}
-
-	std::wstring widen(const std::string& s)
-	{
-		std::wstring w;
-		w.reserve(s.size());
-		for (unsigned char c : s) w.push_back(wchar_t(c));
-		return w;
-	}
 }
 
 ProjectPane::ProjectPane(const WindowPtr& window, CMakeProjectPtr project)
@@ -217,7 +209,7 @@ void ProjectPane::draw(ScreenBuffer& buf) const
 		std::wstring line = v.prefix;
 		std::string  name = v.node->name;
 		if (v.node->kind == TreeNode::DIRECTORY) name += "/";
-		line += widen(name);
+		line += utf8_to_wstring(name);
 		if (int(line.size()) > area.w) line.resize(size_t(area.w));
 		buf.set_text(size_t(area.y + row), size_t(area.x), line, row_color);
 	}

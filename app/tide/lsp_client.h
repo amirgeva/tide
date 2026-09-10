@@ -112,6 +112,10 @@ private:
 	void  send_message(boost::json::value msg);
 	void  emit_did_change(const std::string& uri);
 	void  emit_did_open(const std::string& uri, const std::string& text);
+	// Fire a semanticTokens/full request. The response handler looks up the
+	// document's tokens_cb at delivery time rather than capturing it, so a
+	// did_close() in between safely turns the response into a no-op.
+	void  send_tokens_request(const std::string& uri);
 	std::vector<SemanticToken> decode_tokens(const boost::json::value& data) const;
 
 	static std::string path_to_uri(const std::filesystem::path& p);

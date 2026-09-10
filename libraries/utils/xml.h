@@ -6,6 +6,7 @@
 #include <vector>
 #include <memory>
 #include <map>
+#include <stdexcept>
 #include "xstring.h"
 
 typedef std::shared_ptr<class xml_element> xml_ptr;
@@ -335,6 +336,11 @@ public:
 		catch (const char* msg)
 		{
 			std::cerr << "Line " << m_LineNumber << " - " << msg << std::endl;
+			root.reset();
+		}
+		catch (const std::exception& e)
+		{
+			std::cerr << "Line " << m_LineNumber << " - " << e.what() << std::endl;
 			root.reset();
 		}
 		return root;

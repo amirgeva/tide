@@ -17,10 +17,22 @@ bool Document::load(const path& filepath)
 	m_Path = filepath;
 	m_Lines.clear();
 	
+	// Read the whole file, then split on '\n' ourselves. std::getline would
+	// silently drop the final empty line that a trailing '\n' implies, so
+	// every round-trip through the editor would strip the newline at EOF.
+	std::string contents((std::istreambuf_iterator<char>(file)),
+		std::istreambuf_iterator<char>());
+	size_t pos = 0;
 	std::string line;
-	while (std::getline(file, line))
+	while (true)
 	{
+		size_t nl = contents.find('\n', pos);
+		line = (nl == std::string::npos)
+			? contents.substr(pos) : contents.substr(pos, nl - pos);
+		if (!line.empty() && line.back() == '\r') line.pop_back(); // CRLF
 		m_Lines.push_back(xstring(line));
+		if (nl == std::string::npos) break;
+		pos = nl + 1;
 	}
 	
 	// Ensure there's at least one empty line if file is empty
@@ -29,6 +41,7 @@ bool Document::load(const path& filepath)
 		m_Lines.push_back(xstring());
 	}
 	
+	m_Dirty = false;
 	return true;
 }
 
@@ -45,7 +58,7 @@ void Document::save_as(const path& filepath)
 	}
 }
 
-bool Document::save() const
+bool Document::save()
 {
 	if (m_Path.empty())
 	{
@@ -67,6 +80,7 @@ bool Document::save() const
 		}
 	}
 	
+	m_Dirty = false;
 	return true;
 }
 
@@ -102,6 +116,7 @@ void Document::set_line(size_t index, const xstring& line)
 		throw std::out_of_range("Line index out of range");
 	}
 	m_Lines[index] = line;
+	m_Dirty = true;
 }
 
 void Document::join_lines(size_t index)
@@ -122,6 +137,7 @@ void Document::join_lines(size_t index)
 	
 	// Remove line index+1
 	m_Lines.erase(m_Lines.begin() + index + 1);
+	m_Dirty = true;
 }
 
 void Document::insert_line(size_t index, const xstring& line)
@@ -132,6 +148,7 @@ void Document::insert_line(size_t index, const xstring& line)
 	}
 	
 	m_Lines.insert(m_Lines.begin() + index, line);
+	m_Dirty = true;
 }
 
 void Document::delete_line(size_t index)
@@ -148,6 +165,7 @@ void Document::delete_line(size_t index)
 	{
 		m_Lines.push_back(xstring());
 	}
+	m_Dirty = true;
 }
 
 void Document::replace_lines(size_t start, size_t count,
@@ -160,4 +178,5 @@ void Document::replace_lines(size_t start, size_t count,
 	m_Lines.insert(m_Lines.begin() + start, new_lines.begin(), new_lines.end());
 	if (m_Lines.empty())
 		m_Lines.push_back(xstring());
+	m_Dirty = true;
 }

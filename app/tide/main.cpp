@@ -89,6 +89,21 @@ static bool is_blank_unnamed(const std::shared_ptr<View>& view)
 	return false;
 }
 
+// Names of every editor tab whose document has unsaved edits.
+static std::vector<xstring> unsaved_tab_names(WindowManager& winmgr)
+{
+	std::vector<xstring> out;
+	auto editor = winmgr.find_window("Editor");
+	if (!editor) return out;
+	for (size_t i = 0; i < editor->tab_count(); ++i)
+	{
+		auto v = std::dynamic_pointer_cast<View>(editor->tab_at(i));
+		if (v && v->get_document() && v->get_document()->is_dirty())
+			out.push_back(v->get_name());
+	}
+	return out;
+}
+
 MenuPtr create_sample_menubar(WindowManager& winmgr, bool& quit_flag,
 	std::shared_ptr<OutputView> output_view,
 	std::shared_ptr<BuildJob>& current_build,
@@ -136,33 +151,43 @@ MenuPtr create_sample_menubar(WindowManager& winmgr, bool& quit_flag,
 		winmgr.set_modal_drawable(dlg);
 	});
 
-	auto active_doc = [&winmgr]() -> DocumentPtr {
+	auto active_view = [&winmgr]() -> std::shared_ptr<View> {
 		auto editor_window = winmgr.find_window("Editor");
 		if (!editor_window) return nullptr;
-		auto view = std::dynamic_pointer_cast<View>(editor_window->active_tab());
-		return view ? view->get_document() : nullptr;
+		return std::dynamic_pointer_cast<View>(editor_window->active_tab());
 	};
 
-	auto save_as_dialog = [&winmgr, show_msg](DocumentPtr doc) {
+	// Save As goes through the View (not just the Document) so the LSP
+	// session can be re-pointed at the new path afterwards.
+	auto save_as_dialog = [&winmgr, show_msg](std::shared_ptr<View> view) {
+		auto doc = view ? view->get_document() : nullptr;
 		auto start_dir = doc && !doc->get_path().empty()
 			? doc->get_path().parent_path() : std::filesystem::path();
 		auto dlg = std::make_shared<FileDialog>("Save As",
 			FileDialog::SAVE, start_dir, "*");
 		dlg->set_request_modal([&winmgr](DrawablePtr d) { winmgr.push_modal(d); });
-		dlg->set_on_done([dlg, doc, show_msg](int r) {
-			if (r == FileDialog::RESULT_OK && doc)
+		dlg->set_on_done([dlg, view, doc, show_msg](int r) {
+			if (r != FileDialog::RESULT_OK || !doc) return;
+			try
 			{
+				const auto old_path = doc->get_path();
 				doc->save_as(dlg->selected_path());
+				view->document_path_changed(old_path);
 				show_msg("Saved", "Saved to: " + dlg->selected_path().string(),
 					MessageBox::OK);
+			}
+			catch (const std::exception& e)
+			{
+				show_msg("Error", e.what(), MessageBox::OK);
 			}
 		});
 		winmgr.set_modal_drawable(dlg);
 	};
 
 	add_item(file_menu, "&Save", "file.save", "Ctrl+S",
-		[active_doc, save_as_dialog, show_msg]() {
-		auto doc = active_doc();
+		[active_view, save_as_dialog, show_msg]() {
+		auto view = active_view();
+		auto doc = view ? view->get_document() : nullptr;
 		if (!doc)
 		{
 			show_msg("Error", "No active document.", MessageBox::OK);
@@ -170,7 +195,7 @@ MenuPtr create_sample_menubar(WindowManager& winmgr, bool& quit_flag,
 		}
 		if (doc->get_path().empty())
 		{
-			save_as_dialog(doc);
+			save_as_dialog(view);
 			return;
 		}
 		if (doc->save())
@@ -180,28 +205,31 @@ MenuPtr create_sample_menubar(WindowManager& winmgr, bool& quit_flag,
 			show_msg("Error", "Failed to save.", MessageBox::OK);
 	});
 	add_item(file_menu, "Save &as...", "file.save_as", xstring(),
-		[active_doc, save_as_dialog, show_msg]() {
-		auto doc = active_doc();
-		if (!doc)
+		[active_view, save_as_dialog, show_msg]() {
+		auto view = active_view();
+		if (!view || !view->get_document())
 		{
 			show_msg("Error", "No active document.", MessageBox::OK);
 			return;
 		}
-		save_as_dialog(doc);
+		save_as_dialog(view);
 	});
 	add_item(file_menu, "E&xit", "file.exit", "Ctrl+Q",
-		[show_msg, &quit_flag]() {
-		show_msg("Confirm", "Quit the application?", MessageBox::YES_NO,
-			[&quit_flag](int r) {
-				if (r == MessageBox::RESULT_YES) quit_flag = true;
-			});
+		[&winmgr, show_msg, &quit_flag]() {
+		xstring body = "Quit the application?";
+		auto dirty = unsaved_tab_names(winmgr);
+		if (!dirty.empty())
+		{
+			body = "Unsaved changes in: ";
+			for (size_t i = 0; i < dirty.size(); ++i)
+				body += (i ? ", " : "") + dirty[i];
+			body += "\nQuit anyway?";
+		}
+		show_msg("Confirm", body, MessageBox::YES_NO, [&quit_flag](int r) {
+			if (r == MessageBox::RESULT_YES) quit_flag = true;
+		});
 	});
 	menubar->add_item(MenuItem{"&File", file_menu});
-	auto active_view = [&winmgr]() -> std::shared_ptr<View> {
-		auto editor_window = winmgr.find_window("Editor");
-		if (!editor_window) return nullptr;
-		return std::dynamic_pointer_cast<View>(editor_window->active_tab());
-	};
 
 	auto edit_menu = std::make_shared<Menu>();
 	edit_menu->set_title("Edit");
@@ -311,18 +339,27 @@ MenuPtr create_sample_menubar(WindowManager& winmgr, bool& quit_flag,
 	auto window_menu = std::make_shared<Menu>();
 	window_menu->set_title("Window");
 	add_item(window_menu, "&Close", "window.close", "Ctrl+W",
-		[&winmgr, save_open_tabs]() {
+		[&winmgr, save_open_tabs, show_msg, add_tab_for]() {
 			auto editor = winmgr.find_window("Editor");
 			if (!editor) return;
-			editor->close_active_tab();
-			// Leaving the editor tab-less is awkward; replace with a fresh
-			// scratch buffer so the user has something to type into.
-			if (editor->tab_count() == 0)
+			auto do_close = [editor, save_open_tabs, add_tab_for]() {
+				editor->close_active_tab();
+				// Leaving the editor tab-less is awkward; replace with a fresh
+				// scratch buffer so the user has something to type into.
+				if (editor->tab_count() == 0)
+					add_tab_for(std::filesystem::path()); // wires up LSP too
+				save_open_tabs();
+			};
+			auto view = std::dynamic_pointer_cast<View>(editor->active_tab());
+			if (view && view->get_document() && view->get_document()->is_dirty())
 			{
-				auto doc = std::make_shared<Document>();
-				editor->add_tab(std::make_shared<View>(editor, doc));
+				show_msg("Confirm",
+					"Discard unsaved changes to " + view->get_name() + "?",
+					MessageBox::YES_NO,
+					[do_close](int r) { if (r == MessageBox::RESULT_YES) do_close(); });
+				return;
 			}
-			save_open_tabs();
+			do_close();
 		});
 	menubar->add_item(MenuItem{"&Window", window_menu});
 
@@ -459,9 +496,28 @@ int main() //int argc, char* argv[])
 	// add_tab_for(p) opens `p` (or a fresh scratch when empty) as a new tab.
 	// First, if the editor is showing only an untouched scratch buffer, drop
 	// it so the user-requested file replaces it instead of stacking on top.
+	// If the file is already open in some tab, just switch to that tab —
+	// two Views on one file would confuse the LSP (double didOpen, one
+	// didClose) and let the user edit two diverging copies.
 	auto add_tab_for = [&winmgr, &lsp, save_open_tabs](const std::filesystem::path& p) {
 		auto editor_window = winmgr.find_window("Editor");
 		if (!editor_window) return;
+		if (!p.empty())
+		{
+			std::error_code ec;
+			auto want = std::filesystem::weakly_canonical(p, ec);
+			if (ec) want = p;
+			for (size_t i = 0; i < editor_window->tab_count(); ++i)
+			{
+				auto tab = editor_window->tab_at(i);
+				auto v = std::dynamic_pointer_cast<View>(tab);
+				if (!v || !v->get_document() || v->get_document()->get_path().empty())
+					continue;
+				auto have = std::filesystem::weakly_canonical(v->get_document()->get_path(), ec);
+				if (ec) have = v->get_document()->get_path();
+				if (have == want) { editor_window->add_tab(tab); return; }
+			}
+		}
 		if (editor_window->tab_count() == 1)
 		{
 			auto v = std::dynamic_pointer_cast<View>(editor_window->active_tab());

@@ -2,7 +2,18 @@
 
 #include <cerrno>
 #include <fcntl.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+namespace
+{
+	// pclose() returns a waitpid()-style status; unpack the real exit code.
+	int decode_exit_status(int status)
+	{
+		if (status == -1) return -1;
+		return WIFEXITED(status) ? WEXITSTATUS(status) : status;
+	}
+}
 
 BuildJob::BuildJob(const std::string& command, std::shared_ptr<OutputView> sink)
 	: m_Sink(std::move(sink))
@@ -58,7 +69,7 @@ void BuildJob::poll()
 				if (m_Sink) m_Sink->append_line(xstring(m_Pending));
 				m_Pending.clear();
 			}
-			m_ExitCode = ::pclose(m_Fp);
+			m_ExitCode = decode_exit_status(::pclose(m_Fp));
 			m_Fp = nullptr;
 			m_Done = true;
 			if (m_Sink)
@@ -69,7 +80,7 @@ void BuildJob::poll()
 		// n < 0
 		if (errno == EAGAIN || errno == EWOULDBLOCK) return;
 		if (m_Sink) m_Sink->append_line(xstring("[read error]"));
-		m_ExitCode = ::pclose(m_Fp);
+		m_ExitCode = decode_exit_status(::pclose(m_Fp));
 		m_Fp = nullptr;
 		m_Done = true;
 		return;

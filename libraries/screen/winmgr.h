@@ -72,16 +72,12 @@ public:
 	// Modal stack: top is the currently-interactive modal. Lower entries
 	// remain visible (drawn under the top) but don't receive input.
 	void push_modal(const DrawablePtr& d) { if (d) m_Modals.push_back(d); }
-	void pop_modal() { if (!m_Modals.empty()) m_Modals.pop_back(); }
+	void pop_modal();
 	DrawablePtr top_modal() const { return m_Modals.empty() ? nullptr : m_Modals.back(); }
 
 	// Compatibility / convenience: clear the stack and push d. Used by menu
 	// callbacks that open a single dialog.
-	void set_modal_drawable(const DrawablePtr& d)
-	{
-		m_Modals.clear();
-		if (d) m_Modals.push_back(d);
-	}
+	void set_modal_drawable(const DrawablePtr& d);
 	DrawablePtr get_modal_drawable() const { return top_modal(); }
 
 	void set_menubar(const MenuPtr& menubar) { m_MenuBar = menubar; }

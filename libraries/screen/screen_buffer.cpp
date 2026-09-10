@@ -3,6 +3,48 @@
 #include <algorithm>
 #include <ncursesw/curses.h>
 
+std::wstring utf8_to_wstring(const std::string& s)
+{
+    std::wstring out;
+    out.reserve(s.size());
+    const size_t n = s.size();
+    size_t i = 0;
+    while (i < n)
+    {
+        const unsigned char lead = static_cast<unsigned char>(s[i]);
+        if (lead < 0x80) { out.push_back(static_cast<wchar_t>(lead)); ++i; continue; }
+
+        // Determine expected sequence length and the payload bits of the lead byte.
+        size_t len = 0;
+        uint32_t cp = 0;
+        if      ((lead & 0xE0) == 0xC0) { len = 2; cp = lead & 0x1F; }
+        else if ((lead & 0xF0) == 0xE0) { len = 3; cp = lead & 0x0F; }
+        else if ((lead & 0xF8) == 0xF0) { len = 4; cp = lead & 0x07; }
+        else { out.push_back(L'\uFFFD'); ++i; continue; } // stray continuation or invalid lead
+
+        // Consume continuation bytes; stop at the first byte that isn't one.
+        size_t k = 1;
+        for (; k < len && i + k < n; ++k)
+        {
+            const unsigned char c = static_cast<unsigned char>(s[i + k]);
+            if ((c & 0xC0) != 0x80) break;
+            cp = (cp << 6) | (c & 0x3F);
+        }
+
+        const bool complete = (k == len);
+        const bool overlong = complete && ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) || (len == 4 && cp < 0x10000));
+        const bool surrogate = complete && cp >= 0xD800 && cp <= 0xDFFF;
+        const bool too_big = complete && cp > 0x10FFFF;
+
+        if (complete && !overlong && !surrogate && !too_big)
+            out.push_back(static_cast<wchar_t>(cp));
+        else
+            out.push_back(L'\uFFFD');
+        i += k; // an invalid/truncated sequence becomes exactly one cell
+    }
+    return out;
+}
+
 // --- ScreenBuffer ---
 
 ScreenBuffer::ScreenBuffer(size_t width, size_t height)
@@ -80,11 +122,7 @@ void ScreenBuffer::set_text(size_t row, size_t col, const std::wstring& text, Co
 
 void ScreenBuffer::set_text(size_t row, size_t col, const std::string& text, Color color)
 {
-    std::wstring w;
-    w.reserve(text.size());
-    for (unsigned char c : text)
-        w.push_back(static_cast<wchar_t>(c));
-    set_text(row, col, w, color);
+    set_text(row, col, utf8_to_wstring(text), color);
 }
 
 wchar_t ScreenBuffer::char_at(size_t row, size_t col) const

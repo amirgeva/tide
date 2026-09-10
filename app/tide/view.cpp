@@ -26,19 +26,36 @@ View::View(const WindowPtr& window, const DocumentPtr& document, LspClient* lsp)
 	, m_Document(document)
 	, m_Lsp(lsp)
 {
-	if (m_Lsp && m_Document && !m_Document->get_path().empty())
-	{
-		m_Lsp->did_open(m_Document->get_path(),
-			std::string(m_Document->full_text()));
-		m_Lsp->request_semantic_tokens(m_Document->get_path(),
-			[this](std::vector<SemanticToken> toks) { m_Tokens = std::move(toks); });
-	}
+	lsp_open();
 }
 
 View::~View()
 {
-	if (m_Lsp && m_Document && !m_Document->get_path().empty())
-		m_Lsp->did_close(m_Document->get_path());
+	if (m_Document) lsp_close(m_Document->get_path());
+}
+
+void View::lsp_open()
+{
+	if (!m_Lsp || !m_Document || m_Document->get_path().empty()) return;
+	m_Lsp->did_open(m_Document->get_path(),
+		std::string(m_Document->full_text()));
+	m_Lsp->request_semantic_tokens(m_Document->get_path(),
+		[this](std::vector<SemanticToken> toks) { m_Tokens = std::move(toks); });
+}
+
+void View::lsp_close(const path& p)
+{
+	if (!m_Lsp || p.empty()) return;
+	m_Lsp->did_close(p);
+}
+
+void View::document_path_changed(const path& old_path)
+{
+	if (!m_Document) return;
+	if (old_path == m_Document->get_path()) return;
+	lsp_close(old_path);
+	m_Tokens.clear();
+	lsp_open();
 }
 
 void View::notify_lsp_changed()
@@ -245,6 +262,8 @@ xstring View::get_name() const
 		auto filepath = m_Document->get_path();
 		if (!filepath.empty())
 			name = filepath.filename().string();
+		if (m_Document->is_dirty())
+			name += "*";
 	}
 	return name;
 }
@@ -309,6 +328,7 @@ void View::draw(ScreenBuffer& buf) const
 			if (printable(c) && screen_col >= 0 && screen_col < area.w)
 				visible[size_t(screen_col)] = c;
 
+			// Semantic token wins; otherwise fall back to the lexical class.
 			Color base = Color(PAIR_TEXT);
 			for (auto it = tok_first; it != tok_last; ++it)
 			{
@@ -471,7 +491,9 @@ void View::on_move_word_right()
 	xstring line_text = m_Document->get_line(m_Cursor.y);
 	if (m_Cursor.x >= int(line_text.length()))
 	{
-		// Start with the next line
+		// At end of line: continue on the next line, if there is one.
+		if (m_Cursor.y + 1 >= int(m_Document->get_line_count()))
+			return;
 		move_cursor(-m_Cursor.x, 1);
 		line_text = m_Document->get_line(m_Cursor.y);
 	}
@@ -596,18 +618,28 @@ void View::redo()
 	notify_lsp_changed();
 }
 
+bool View::selection_bounds(Point& lo, Point& hi) const
+{
+	if (m_StartSelection.x < 0 || m_StartSelection.y < 0
+		|| m_EndSelection.x < 0 || m_EndSelection.y < 0)
+		return false;
+	if (m_StartSelection == m_EndSelection) return false;
+	lo = std::min(m_StartSelection, m_EndSelection);
+	hi = std::max(m_StartSelection, m_EndSelection);
+	return true;
+}
+
 xstring View::get_selected_text() const
 {
-	if (!m_Document)
-		return xstring();
-	if (m_EndSelection <= m_StartSelection)
+	Point lo, hi;
+	if (!m_Document || !selection_bounds(lo, hi))
 		return xstring();
 	
 	// For single-line selection
-	if (m_StartSelection.y == m_EndSelection.y)
+	if (lo.y == hi.y)
 	{
-		xstring line_text = m_Document->get_line(m_StartSelection.y);
-		return line_text.substr(size_t(m_StartSelection.x), size_t(m_EndSelection.x - m_StartSelection.x));
+		xstring line_text = m_Document->get_line(lo.y);
+		return line_text.substr(size_t(lo.x), size_t(hi.x - lo.x));
 	}
 	else
 	{
@@ -615,20 +647,20 @@ xstring View::get_selected_text() const
 		xstring result;
 		
 		// Get the first line (from start position to end of line)
-		xstring start_line = m_Document->get_line(m_StartSelection.y);
-		result += start_line.substr(size_t(m_StartSelection.x));
+		xstring start_line = m_Document->get_line(lo.y);
+		result += start_line.substr(size_t(lo.x));
 		result += "\n";
 		
 		// Get all complete lines in between
-		for(int line = m_StartSelection.y + 1; line < m_EndSelection.y; ++line)
+		for(int line = lo.y + 1; line < hi.y; ++line)
 		{
 			result += m_Document->get_line(line);
 			result += "\n";
 		}
 		
 		// Get the last line (from beginning to end position)
-		xstring end_line = m_Document->get_line(m_EndSelection.y);
-		result += end_line.substr(0, size_t(m_EndSelection.x));
+		xstring end_line = m_Document->get_line(hi.y);
+		result += end_line.substr(0, size_t(hi.x));
 		
 		return result;
 	}
@@ -636,53 +668,50 @@ xstring View::get_selected_text() const
 
 void View::delete_selection_internal()
 {
-	if (!m_Document) return;
-	if (m_EndSelection <= m_StartSelection) return;
+	Point lo, hi;
+	if (!m_Document || !selection_bounds(lo, hi)) return;
 
-	if (m_StartSelection.y == m_EndSelection.y)
+	if (lo.y == hi.y)
 	{
-		xstring line_text = m_Document->get_line(m_StartSelection.y);
-		line_text.erase(size_t(m_StartSelection.x),
-			size_t(m_EndSelection.x - m_StartSelection.x));
-		m_Document->set_line(size_t(m_StartSelection.y), line_text);
-		m_Cursor = m_StartSelection;
+		xstring line_text = m_Document->get_line(lo.y);
+		line_text.erase(size_t(lo.x), size_t(hi.x - lo.x));
+		m_Document->set_line(size_t(lo.y), line_text);
 	}
 	else
 	{
-		xstring start_line = m_Document->get_line(m_StartSelection.y);
-		start_line = start_line.substr(0, size_t(m_StartSelection.x));
-		m_Document->set_line(size_t(m_StartSelection.y), start_line);
+		xstring start_line = m_Document->get_line(lo.y);
+		start_line = start_line.substr(0, size_t(lo.x));
+		m_Document->set_line(size_t(lo.y), start_line);
 
-		xstring end_line = m_Document->get_line(m_EndSelection.y);
-		end_line = end_line.substr(size_t(m_EndSelection.x));
-		m_Document->set_line(size_t(m_EndSelection.y), end_line);
+		xstring end_line = m_Document->get_line(hi.y);
+		end_line = end_line.substr(size_t(hi.x));
+		m_Document->set_line(size_t(hi.y), end_line);
 
-		for (int line = m_StartSelection.y + 1; line < m_EndSelection.y; ++line)
-		{
-			m_Document->delete_line(size_t(m_StartSelection.y + 1));
-			m_EndSelection.y--;
-		}
-		m_Document->join_lines(size_t(m_StartSelection.y));
-		m_Cursor = m_StartSelection;
+		// Drop every full line strictly between start and end. Each erase
+		// shifts the rest up, so keep deleting at the same index.
+		const int middle = hi.y - lo.y - 1;
+		for (int i = 0; i < middle; ++i)
+			m_Document->delete_line(size_t(lo.y + 1));
+		m_Document->join_lines(size_t(lo.y));
 	}
 
+	m_Cursor         = lo;
 	m_StartSelection = Point{-1,-1};
 	m_EndSelection   = Point{-1,-1};
 }
 
 void View::on_delete_selection()
 {
-	if (!m_Document) return;
-	if (m_EndSelection <= m_StartSelection) return;
-	int first = m_StartSelection.y;
-	int last  = m_EndSelection.y;
-	edit(first, last, [&]() { delete_selection_internal(); });
+	Point lo, hi;
+	if (!m_Document || !selection_bounds(lo, hi)) return;
+	edit(lo.y, hi.y, [&]() { delete_selection_internal(); });
 }
 
 void View::on_backspace()
 {
 	if (!m_Document) return;
-	if (m_EndSelection > m_StartSelection)
+	Point lo, hi;
+	if (selection_bounds(lo, hi))
 	{
 		on_delete_selection();
 		return;
@@ -723,7 +752,8 @@ void View::on_backspace()
 void View::on_delete()
 {
 	if (!m_Document) return;
-	if (m_EndSelection > m_StartSelection)
+	Point lo, hi;
+	if (selection_bounds(lo, hi))
 	{
 		on_delete_selection();
 		return;
@@ -759,14 +789,12 @@ void View::on_delete()
 void View::on_enter()
 {
 	if (!m_Document) return;
-	int first = m_Cursor.y, last = m_Cursor.y;
-	if (m_EndSelection > m_StartSelection)
-	{
-		first = m_StartSelection.y;
-		last  = m_EndSelection.y;
-	}
+	Point lo, hi;
+	const bool has_sel = selection_bounds(lo, hi);
+	const int first = has_sel ? lo.y : m_Cursor.y;
+	const int last  = has_sel ? hi.y : m_Cursor.y;
 	edit(first, last, [&]() {
-		if (m_EndSelection > m_StartSelection)
+		if (has_sel)
 			delete_selection_internal();
 		xstring line_text = m_Document->get_line(m_Cursor.y);
 		xstring new_line  = line_text.substr(size_t(m_Cursor.x));
@@ -798,26 +826,55 @@ size_t View::current_line_length() const
 void View::on_insert_text(const xstring& text)
 {
 	if (!m_Document) return;
-	int first = m_Cursor.y, last = m_Cursor.y;
-	if (m_EndSelection > m_StartSelection)
-	{
-		first = m_StartSelection.y;
-		last  = m_EndSelection.y;
-	}
+	Point lo, hi;
+	const bool has_sel = selection_bounds(lo, hi);
+	const int first = has_sel ? lo.y : m_Cursor.y;
+	const int last  = has_sel ? hi.y : m_Cursor.y;
 	edit(first, last, [&]() {
-		if (m_EndSelection > m_StartSelection)
+		if (has_sel)
 			delete_selection_internal();
 		xstring line_text = m_Document->get_line(m_Cursor.y);
-		line_text.insert(size_t(m_Cursor.x), text);
-		m_Document->set_line(size_t(m_Cursor.y), line_text);
-		move_cursor(int(text.length()), 0);
+		const xstring head = line_text.substr(0, size_t(m_Cursor.x));
+		const xstring tail = line_text.substr(size_t(m_Cursor.x));
+
+		// Split incoming text on '\n' (tolerating CRLF) so a multi-line
+		// paste becomes real document lines rather than embedded newlines.
+		std::vector<xstring> pieces;
+		size_t pos = 0;
+		while (true)
+		{
+			size_t nl = text.find('\n', pos);
+			xstring piece = (nl == std::string::npos)
+				? text.substr(pos) : text.substr(pos, nl - pos);
+			if (!piece.empty() && piece.back() == '\r') piece.pop_back();
+			pieces.push_back(piece);
+			if (nl == std::string::npos) break;
+			pos = nl + 1;
+		}
+
+		if (pieces.size() == 1)
+		{
+			m_Document->set_line(size_t(m_Cursor.y), head + pieces[0] + tail);
+			move_cursor(int(pieces[0].length()), 0);
+			return;
+		}
+
+		m_Document->set_line(size_t(m_Cursor.y), head + pieces.front());
+		for (size_t i = 1; i + 1 < pieces.size(); ++i)
+			m_Document->insert_line(size_t(m_Cursor.y) + i, pieces[i]);
+		const int last_y = m_Cursor.y + int(pieces.size()) - 1;
+		m_Document->insert_line(size_t(last_y), pieces.back() + tail);
+		m_Cursor         = Point{int(pieces.back().length()), last_y};
+		m_StartSelection = Point{-1,-1};
+		m_EndSelection   = Point{-1,-1};
+		ensure_cursor_visible();
 	});
 }
 
 void View::on_copy()
 {
-	if (m_EndSelection<=m_StartSelection)
-		return;
+	Point lo, hi;
+	if (!selection_bounds(lo, hi)) return;
 	xstring text = get_selected_text();
 	copy_to_clipboard(text);
 }
@@ -830,10 +887,8 @@ void View::on_cut()
 
 void View::on_paste()
 {
-	if (m_EndSelection>m_StartSelection)
-	{
-		on_delete_selection();
-	}
+	// on_insert_text replaces any active selection itself, inside a single
+	// undo entry — deleting it here first would cost a second undo step.
 	xstring text = paste_from_clipboard();
 	on_insert_text(text);
 }
@@ -1030,7 +1085,8 @@ void View::handle_key(int key)
 	else CHECK(END) on_move_end();
 	else CHECK(PAGEUP) on_page_up();
 	else CHECK(PAGEDOWN) on_page_down();
-	else CHECK(BACKSPACE) on_backspace();
+	// Some terminals deliver raw DEL (127) or BS (8) instead of KEY_BACKSPACE.
+	else if (key == BACKSPACE || key == 127 || key == 8) on_backspace();
 	else CHECK(DELETE) on_delete();
 	else CHECK(ENTER) on_enter();
 	else CHECK(TAB) on_tab();

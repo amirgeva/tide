@@ -23,7 +23,9 @@ WindowManager::Layout WindowManager::string_to_layout(const xstring& s)
 WindowManager::WindowManager() : m_Root(nullptr)
 {
 	path cfg = get_config_directory() / WINDOW_LAYOUT_CONFIG_FILE;
-	if (std::filesystem::exists(cfg / WINDOW_LAYOUT_CONFIG_FILE))
+	// NOTE: nothing currently writes this file; the branch exists so a
+	// hand-placed or future-saved layout is honoured.
+	if (std::filesystem::exists(cfg))
 	{
 		m_Root = deserialize_from_file<HierarchyNodePtr>(cfg.string());
 	}
@@ -271,6 +273,21 @@ void WindowManager::calculate_window_sizes(HierarchyNodePtr node, const Rect& ar
 		offset += s;
 		calculate_window_sizes(node->children[i], child_area);
 	}
+}
+
+void WindowManager::pop_modal()
+{
+	if (m_Modals.empty()) return;
+	if (auto dlg = std::dynamic_pointer_cast<Dialog>(m_Modals.back()))
+		dlg->take_on_done();
+	m_Modals.pop_back();
+}
+
+void WindowManager::set_modal_drawable(const DrawablePtr& d)
+{
+	while (!m_Modals.empty())
+		pop_modal();
+	push_modal(d);
 }
 
 // Drain any "done" state from the modal stack: if the menubar fired an

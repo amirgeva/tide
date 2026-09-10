@@ -87,7 +87,10 @@ FileDialog::FileDialog(const xstring& title, Mode mode,
 	std::error_code ec;
 	if (resolved.empty() || !fs::is_directory(resolved, ec))
 		resolved = fs::current_path(ec);
-	m_CurrentDir = resolved;
+	// Keep the working directory absolute: parent_path() of a single relative
+	// component is empty, which would make "../" a dead end.
+	m_CurrentDir = fs::absolute(resolved, ec);
+	if (ec) m_CurrentDir = resolved;
 	Size screen = Screen::get_size();
 	int dlg_w = std::min(70, std::max(40, screen.w - 4));
 	int dlg_h = std::min(20, std::max(12, screen.h - 4));

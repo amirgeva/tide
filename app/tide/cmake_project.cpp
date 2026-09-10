@@ -256,11 +256,15 @@ bool CMakeProject::patch_cmake_lists(const fs::path& root)
 	if (contents.find("CMAKE_EXPORT_COMPILE_COMMANDS") != std::string::npos)
 		return true; // already patched
 
-	// Find the line that contains `project(...)` (skip lines starting with #).
+	// Find the `project(...)` call (ignoring comments) and insert after the
+	// line on which its closing parenthesis lands — the call may span
+	// several lines (VERSION, LANGUAGES, ...).
 	std::istringstream is(contents);
 	std::string out_text;
 	std::string line;
 	bool inserted = false;
+	bool in_project = false;
+	int  depth = 0;
 	while (std::getline(is, line))
 	{
 		out_text += line;
@@ -274,11 +278,24 @@ bool CMakeProject::patch_cmake_lists(const fs::path& root)
 		}
 		std::string lower;
 		for (char c : stripped) lower.push_back(char(std::tolower(static_cast<unsigned char>(c))));
-		auto p = lower.find("project");
-		if (p == std::string::npos) continue;
-		size_t k = p + 7;
-		while (k < lower.size() && std::isspace(static_cast<unsigned char>(lower[k]))) ++k;
-		if (k < lower.size() && lower[k] == '(')
+
+		size_t scan_from = 0;
+		if (!in_project)
+		{
+			auto p = lower.find("project");
+			if (p == std::string::npos) continue;
+			size_t k = p + 7;
+			while (k < lower.size() && std::isspace(static_cast<unsigned char>(lower[k]))) ++k;
+			if (k >= lower.size() || lower[k] != '(') continue;
+			in_project = true;
+			scan_from = k;
+		}
+		for (size_t i = scan_from; i < stripped.size(); ++i)
+		{
+			if (stripped[i] == '(') ++depth;
+			else if (stripped[i] == ')') --depth;
+		}
+		if (depth <= 0)
 		{
 			out_text += "set(CMAKE_EXPORT_COMPILE_COMMANDS ON)\n";
 			inserted = true;

@@ -69,16 +69,14 @@ public:
 
 	self& trim_left()
 	{
-		int p = int(parent::find_first_not_of(" \t\n\r"));
-		if (p > 0) *this = parent::substr(p);
+		parent::erase(0, parent::find_first_not_of(" \t\n\r"));
 		return *this;
 	}
 
 	self& trim_right()
 	{
-		int p = int(parent::find_last_not_of(" \t\n\r"));
-		if (p >= 0)
-			*this = parent::substr(0, p + 1);
+		const auto p = parent::find_last_not_of(" \t\n\r");
+		parent::erase(p == npos ? 0 : p + 1);
 		return *this;
 	}
 
@@ -137,8 +135,8 @@ public:
 
 	self& replace(const self& from, const self& to)
 	{
-		int p = -1;
-		while ((p = int(find(from))) >= 0)
+		if (from.empty()) return *this;
+		for (size_type p = find(from); p != npos; p = find(from, p + to.length()))
 			parent::replace(p, from.length(), to);
 		return *this;
 	}

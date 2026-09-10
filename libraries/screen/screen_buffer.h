@@ -12,6 +12,12 @@ typedef uint16_t Color; // Color pair index
 // guarantees the very first frame writes every cell to the screen.
 constexpr Color INVALID_COLOR = static_cast<Color>(0xFFFF);
 
+// Lenient UTF-8 -> wide-string decoder for display purposes. Every invalid,
+// truncated, overlong or out-of-range sequence collapses to a single U+FFFD,
+// so the decoded length never exceeds the byte length and column arithmetic
+// done on the narrow string remains a safe upper bound.
+std::wstring utf8_to_wstring(const std::string& s);
+
 class ScreenBuffer
 {
 	friend class DoubleBuffer;
@@ -34,7 +40,7 @@ public:
 	ScreenBuffer(size_t width, size_t height);
 	void clear(Color color);
 	void set_text(size_t row, size_t col, const std::wstring& text, Color color);
-	// Convenience overload for ASCII / narrow strings. Each byte is widened to wchar_t.
+	// Convenience overload for narrow strings; the text is decoded as UTF-8.
 	void set_text(size_t row, size_t col, const std::string& text, Color color);
 
 	// Ncurses-style box drawing. line_set_index: 0 single-line (┌─┐), 1 double-line (╔═╗).
