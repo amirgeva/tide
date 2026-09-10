@@ -47,3 +47,4 @@ build/
 .cache/
 .tide-project.json
 issues.txt
+run.sh
