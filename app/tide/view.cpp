@@ -2,6 +2,7 @@
 #include "config.h"
 #include "keys.h"
 #include "clipboard.h"
+#include "syntax.h"
 
 #include <algorithm>
 #include <cctype>
@@ -84,6 +85,19 @@ namespace
 		if (kind == "comment")   return Color(PAIR_SYNTAX_COMMENT);
 		if (kind == "string")    return Color(PAIR_SYNTAX_STRING);
 		if (kind == "number")    return Color(PAIR_SYNTAX_NUMBER);
+		return Color(PAIR_TEXT);
+	}
+
+	Color color_for_lex_class(LexClass cls)
+	{
+		switch (cls)
+		{
+			case LexClass::Keyword: return Color(PAIR_SYNTAX_KEYWORD);
+			case LexClass::Comment: return Color(PAIR_SYNTAX_COMMENT);
+			case LexClass::String:  return Color(PAIR_SYNTAX_STRING);
+			case LexClass::Number:  return Color(PAIR_SYNTAX_NUMBER);
+			case LexClass::None:    break;
+		}
 		return Color(PAIR_TEXT);
 	}
 }
@@ -288,6 +302,16 @@ void View::draw(ScreenBuffer& buf) const
 	const std::string empty_line(size_t(area.w), ' ');
 	const int tab = tab_size();
 
+	// Lexical highlighting (keywords, comments, literals) complements the
+	// LSP's semantic tokens, which never cover those classes. The lexer is
+	// line-oriented but block comments / raw strings can start above the
+	// viewport, so replay the lines scrolled off the top to seed its state.
+	const bool lex = m_Document && is_cpp_source(m_Document->get_path());
+	LexState lex_state;
+	if (lex)
+		for (int l = 0; l < m_ScrollOffset.y && l < int(m_Document->get_line_count()); ++l)
+			lex_cpp_line(std::string(m_Document->get_line(l)), lex_state);
+
 	for (int i = 0; i < area.h; ++i)
 	{
 		if (area.y + i < 0) continue;
@@ -301,6 +325,9 @@ void View::draw(ScreenBuffer& buf) const
 		const xstring line_text = m_Document->get_line(line_index);
 		std::string visible(size_t(area.w), ' ');
 		std::vector<Color> cell_color(size_t(area.w), 1);
+		const std::vector<LexClass> lex_classes = lex
+			? lex_cpp_line(std::string(line_text), lex_state)
+			: std::vector<LexClass>();
 
 		// Pull the slice of semantic tokens that live on this line. They
 		// arrive sorted (deltaLine ≥ 0) so a couple of bounds calls suffice.
@@ -330,15 +357,19 @@ void View::draw(ScreenBuffer& buf) const
 
 			// Semantic token wins; otherwise fall back to the lexical class.
 			Color base = Color(PAIR_TEXT);
+			bool from_lsp = false;
 			for (auto it = tok_first; it != tok_last; ++it)
 			{
 				if (logical >= it->col
 					&& logical < it->col + it->length)
 				{
 					base = color_for_token_kind(it->kind);
+					from_lsp = true;
 					break;
 				}
 			}
+			if (!from_lsp && size_t(logical) < lex_classes.size())
+				base = color_for_lex_class(lex_classes[size_t(logical)]);
 
 			bool selected = false;
 			if (has_selection)

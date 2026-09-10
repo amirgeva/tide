@@ -1,3 +1,9 @@
+# Lexical highlighter kept as its own library so it can be unit-tested
+# without dragging in ncurses / the LSP client.
+add_library(tide_syntax STATIC syntax.h syntax.cpp)
+target_include_directories(tide_syntax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+set_target_properties(tide_syntax PROPERTIES FOLDER "libraries")
+
 add_executable(tide
 	main.cpp
 	doc.h
@@ -17,6 +23,7 @@ add_executable(tide
 )
 
 target_link_libraries(tide PRIVATE
+	tide_syntax
 	screen
 	utils
 	serialization
@@ -40,4 +47,8 @@ if(NCURSESW_LIB)
 	message(STATUS "Linking against ncursesw: ${NCURSESW_LIB}")
 else()
 	message(STATUS "ncursesw not found; falling back to system curses")
+endif()
+
+if(BUILD_TESTING)
+	add_subdirectory(tests)
 endif()
