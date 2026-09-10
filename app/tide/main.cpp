@@ -289,8 +289,23 @@ MenuPtr create_sample_menubar(WindowManager& winmgr, bool& quit_flag,
 		});
 		winmgr.set_modal_drawable(dlg);
 	});
+	auto active_pane = [&winmgr]() -> std::shared_ptr<ProjectPane> {
+		auto win = winmgr.find_window("Project");
+		if (!win) return nullptr;
+		return std::dynamic_pointer_cast<ProjectPane>(win->active_tab());
+	};
+
 	add_item(edit_menu, "Find &Next", "edit.find_next", "F3",
-		[active_view, show_msg]() {
+		[&winmgr, active_view, active_pane, show_msg]() {
+		// With the project pane focused, F3 continues its type-to-find
+		// instead of the editor's text search.
+		auto project_win = winmgr.find_window("Project");
+		if (project_win && winmgr.get_active_window() == project_win)
+		{
+			if (auto pane = active_pane(); pane && pane->searching())
+				pane->find_next();
+			return;
+		}
 		auto view = active_view();
 		if (!view) return;
 		const xstring& term = view->last_search_term();
@@ -299,12 +314,6 @@ MenuPtr create_sample_menubar(WindowManager& winmgr, bool& quit_flag,
 			show_msg("Find", "Not found: " + term, MessageBox::OK);
 	});
 	menubar->add_item(MenuItem{"&Edit",edit_menu});
-
-	auto active_pane = [&winmgr]() -> std::shared_ptr<ProjectPane> {
-		auto win = winmgr.find_window("Project");
-		if (!win) return nullptr;
-		return std::dynamic_pointer_cast<ProjectPane>(win->active_tab());
-	};
 
 	auto build_menu = std::make_shared<Menu>();
 	build_menu->set_title("Build");

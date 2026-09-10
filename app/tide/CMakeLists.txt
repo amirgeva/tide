@@ -1,6 +1,6 @@
 # Lexical highlighter kept as its own library so it can be unit-tested
 # without dragging in ncurses / the LSP client.
-add_library(tide_syntax STATIC syntax.h syntax.cpp)
+add_library(tide_syntax STATIC syntax.h syntax.cpp type_ahead.h)
 target_include_directories(tide_syntax PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(tide_syntax PROPERTIES FOLDER "libraries")
 

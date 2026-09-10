@@ -5,6 +5,7 @@
 
 #include "config.h"
 #include "keys.h"
+#include "type_ahead.h"
 
 namespace fs = std::filesystem;
 
@@ -168,11 +169,13 @@ void ProjectPane::scroll_to_selection()
 {
 	if (!m_Window) return;
 	Rect area = m_Window->get_client_rect();
-	if (area.h <= 0) return;
+	// The bottom row is taken by the "Find:" status while searching.
+	const int rows = area.h - (searching() ? 1 : 0);
+	if (rows <= 0) return;
 	if (m_SelectedIndex < m_ScrollOffset)
 		m_ScrollOffset = m_SelectedIndex;
-	if (m_SelectedIndex >= m_ScrollOffset + area.h)
-		m_ScrollOffset = m_SelectedIndex - area.h + 1;
+	if (m_SelectedIndex >= m_ScrollOffset + rows)
+		m_ScrollOffset = m_SelectedIndex - rows + 1;
 	if (m_ScrollOffset < 0) m_ScrollOffset = 0;
 }
 
@@ -183,7 +186,21 @@ void ProjectPane::draw(ScreenBuffer& buf) const
 	if (area.w <= 0 || area.h <= 0) return;
 
 	const std::wstring blank(size_t(area.w), L' ');
-	for (int row = 0; row < area.h; ++row)
+
+	// While a type-to-find is active the bottom row shows the search text.
+	int rows = area.h;
+	if (searching())
+	{
+		--rows;
+		std::string status = "Find: " + m_Search;
+		if (m_SearchFailed) status += "  (not found)";
+		if (int(status.size()) > area.w) status.resize(size_t(area.w));
+		status.resize(size_t(area.w), ' ');
+		buf.set_text(size_t(area.y + area.h - 1), size_t(area.x), status,
+			m_SearchFailed ? Color(PAIR_ACTIVE_TARGET) : Color(PAIR_DIALOG_INPUT));
+	}
+
+	for (int row = 0; row < rows; ++row)
 	{
 		int idx = m_ScrollOffset + row;
 		const bool selected = (idx == m_SelectedIndex);
@@ -212,6 +229,26 @@ void ProjectPane::draw(ScreenBuffer& buf) const
 		line += utf8_to_wstring(name);
 		if (int(line.size()) > area.w) line.resize(size_t(area.w));
 		buf.set_text(size_t(area.y + row), size_t(area.x), line, row_color);
+
+		// Highlight the part of the selected name that matched the search.
+		// Names are ASCII-indexed by the matcher; only recolour when the
+		// decoded name is the same length so columns line up.
+		if (selected && m_MatchLength > 0)
+		{
+			const std::wstring wname = utf8_to_wstring(v.node->name);
+			if (wname.size() == v.node->name.size()
+				&& m_MatchOffset + m_MatchLength <= wname.size())
+			{
+				const int col = int(v.prefix.size() + m_MatchOffset);
+				if (col < area.w)
+				{
+					std::wstring part = wname.substr(m_MatchOffset, m_MatchLength);
+					if (col + int(part.size()) > area.w) part.resize(size_t(area.w - col));
+					buf.set_text(size_t(area.y + row), size_t(area.x + col), part,
+						Color(PAIR_BUTTON_FOCUSED));
+				}
+			}
+		}
 	}
 }
 
@@ -221,6 +258,39 @@ std::string ProjectPane::selected_target_name() const
 	const TreeNode* n = m_Visible[size_t(m_SelectedIndex)].node;
 	if (!n || n->kind != TreeNode::TARGET) return {};
 	return n->name;
+}
+
+bool ProjectPane::search_from(int start)
+{
+	std::vector<std::string> names;
+	names.reserve(m_Visible.size());
+	for (const auto& v : m_Visible)
+		names.push_back(v.node ? v.node->name : std::string());
+	const TypeAheadMatch m = type_ahead::find(names, m_Search, start);
+	m_SearchFailed = !m.found();
+	if (!m.found())
+	{
+		m_MatchLength = 0;
+		return false;
+	}
+	m_SelectedIndex = m.index;
+	m_MatchOffset   = m.offset;
+	m_MatchLength   = m_Search.size();
+	scroll_to_selection();
+	return true;
+}
+
+bool ProjectPane::find_next()
+{
+	if (m_Search.empty() || m_Visible.empty()) return false;
+	return search_from(m_SelectedIndex + 1);
+}
+
+void ProjectPane::clear_search()
+{
+	m_Search.clear();
+	m_SearchFailed = false;
+	m_MatchLength  = 0;
 }
 
 void ProjectPane::activate(int idx)
@@ -252,11 +322,39 @@ void ProjectPane::handle_key(int key)
 	static const Key END_K  = get_key("KEY_END");
 	static const Key LEFT_K = get_key("KEY_LEFT");
 	static const Key RIGHT_K= get_key("KEY_RIGHT");
+	static const Key BKSP_K = get_key("KEY_BACKSPACE");
 	constexpr int ENTER_LF = 10;
 	constexpr int ENTER_CR = 13;
+	constexpr int ESC      = 27;
 
 	if (m_Visible.empty()) return;
 	const int last = int(m_Visible.size()) - 1;
+
+	// Type-to-find: printable characters (other than space, which activates)
+	// extend the search string and re-run it from the current selection so
+	// the selection stays put while it still matches the longer text.
+	if (key > ' ' && key < 127)
+	{
+		m_Search.push_back(char(key));
+		search_from(m_SelectedIndex);
+		return;
+	}
+	if (key == BKSP_K.value() || key == 127 || key == 8)
+	{
+		if (m_Search.empty()) return;
+		m_Search.pop_back();
+		if (m_Search.empty()) clear_search();
+		else search_from(m_SelectedIndex);
+		return;
+	}
+	if (key == ESC)
+	{
+		clear_search();
+		return;
+	}
+	// Any other navigation drops the match highlight but keeps the search
+	// text so Find Next can continue from the new position.
+	m_MatchLength = 0;
 
 	if (key == UP_K.value())
 	{
@@ -307,6 +405,7 @@ void ProjectPane::handle_key(int key)
 	}
 	else if (key == ENTER_LF || key == ENTER_CR || key == ' ')
 	{
+		clear_search();
 		activate(m_SelectedIndex);
 		return;
 	}

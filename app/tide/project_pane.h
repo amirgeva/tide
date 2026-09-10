@@ -49,11 +49,25 @@ public:
 	std::string selected_target_name() const;
 	CMakeProjectPtr project() const { return m_Project; }
 
+	// Type-to-find. Printable keys typed into the pane accumulate a search
+	// string; the selection jumps to the first visible item whose name
+	// starts with it (or, failing that, contains it). Backspace edits the
+	// string, Esc clears it. find_next() (Edit > Find Next / F3) moves to
+	// the following match, wrapping around. Returns false when nothing
+	// matches.
+	bool find_next();
+	const std::string& search_text() const { return m_Search; }
+	bool searching() const { return !m_Search.empty(); }
+	void clear_search();
+
 private:
 	void build_tree();
 	void rebuild_visible();
 	void scroll_to_selection();
 	void activate(int idx);
+	// Run the search from `start` (a visible index, wrapping) and move the
+	// selection to the result. Returns false when nothing matches.
+	bool search_from(int start);
 
 	WindowPtr                                            m_Window;
 	CMakeProjectPtr                                      m_Project;
@@ -63,4 +77,8 @@ private:
 	int                                                  m_ScrollOffset{0};
 	std::string                                          m_ActiveTarget;
 	std::function<void(const std::filesystem::path&)>    m_OnOpenFile;
+	std::string                                          m_Search;
+	bool                                                 m_SearchFailed{false};
+	size_t                                               m_MatchOffset{0}; // within the selected name
+	size_t                                               m_MatchLength{0}; // 0 = no highlight
 };
