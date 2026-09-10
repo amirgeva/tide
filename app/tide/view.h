@@ -112,6 +112,13 @@ public:
 	const xstring&    last_search_term()    const { return m_LastSearchTerm; }
 	const FindOptions& last_search_options() const { return m_LastSearchOptions; }
 
+	// Session persistence: where the user is in the file. set_view_position
+	// clamps both points to the document (and the scroll to the cursor) so a
+	// stale position from a file changed outside tide is still safe.
+	Point cursor() const { return m_Cursor; }
+	Point scroll_offset() const { return m_ScrollOffset; }
+	void  set_view_position(Point cursor, Point scroll);
+
 	bool can_undo() const { return !m_UndoStack.empty(); }
 	bool can_redo() const { return !m_RedoStack.empty(); }
 	void undo();

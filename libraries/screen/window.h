@@ -36,6 +36,7 @@ public:
 		return nullptr;
 	}
 	size_t tab_count() const { return m_Tabs.size(); }
+	size_t active_tab_index() const { return m_ActiveTabIndex; }
 	NamedObjectPtr tab_at(size_t i) const
 	{
 		return i < m_Tabs.size() ? m_Tabs[i] : nullptr;

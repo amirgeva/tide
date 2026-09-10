@@ -607,21 +607,25 @@ int main() //int argc, char* argv[])
 		output_window->add_tab(output_view);
 	}
 
-	// Snapshot the editor's currently-open files (those that have a path) and
-	// persist to state.json so the next launch can restore them.
+	// Snapshot the editor's currently-open files (those that have a path),
+	// where the user is in each, and which tab is active, so the next launch
+	// restores the same view. Called when tabs change and once at quit.
 	auto save_open_tabs = [&winmgr]() {
 		auto editor = winmgr.find_window("Editor");
 		if (!editor) return;
-		std::vector<std::filesystem::path> files;
+		ui_state::Session s;
 		for (size_t i = 0; i < editor->tab_count(); ++i)
 		{
 			auto v = std::dynamic_pointer_cast<View>(editor->tab_at(i));
 			if (!v) continue;
 			auto doc = v->get_document();
 			if (!doc || doc->get_path().empty()) continue;
-			files.push_back(doc->get_path());
+			if (i == editor->active_tab_index())
+				s.active = int(s.files.size());
+			const Point c = v->cursor(), sc = v->scroll_offset();
+			s.files.push_back({doc->get_path(), c.x, c.y, sc.x, sc.y});
 		}
-		ui_state::set_open_files(files);
+		ui_state::set_session(s);
 	};
 
 	// add_tab_for(p) opens `p` (or a fresh scratch when empty) as a new tab.
@@ -670,19 +674,43 @@ int main() //int argc, char* argv[])
 	// async paths (build-folder pick / patch prompt) finish in their callbacks.
 	setup_project_pane(winmgr, add_tab_for);
 
-	// Re-open any files that were open the last time we ran, then ensure
+	// Re-open any files that were open the last time we ran, put each view
+	// back where it was, and re-activate the tab that had focus. Then ensure
 	// there's at least an empty scratch tab if nothing was restored.
-	for (const auto& p : ui_state::get_open_files())
 	{
-		if (std::filesystem::is_regular_file(p))
-			add_tab_for(p);
-	}
-	if (auto editor_window = winmgr.find_window("Editor");
-		editor_window && editor_window->tab_count() == 0)
-	{
-		auto doc = std::make_shared<Document>();
-		editor_window->add_tab(
-			std::make_shared<View>(editor_window, doc, &lsp));
+		const ui_state::Session session = ui_state::get_session();
+		auto editor_window = winmgr.find_window("Editor");
+		auto view_for = [&](const std::filesystem::path& p) -> std::shared_ptr<View> {
+			if (!editor_window) return nullptr;
+			for (size_t i = 0; i < editor_window->tab_count(); ++i)
+			{
+				auto v = std::dynamic_pointer_cast<View>(editor_window->tab_at(i));
+				if (v && v->get_document() && v->get_document()->get_path() == p)
+					return v;
+			}
+			return nullptr;
+		};
+		for (const auto& f : session.files)
+		{
+			if (!std::filesystem::is_regular_file(f.path)) continue;
+			add_tab_for(f.path);
+			if (auto v = view_for(f.path))
+				v->set_view_position(Point{f.cursor_x, f.cursor_y},
+					Point{f.scroll_x, f.scroll_y});
+		}
+		if (editor_window && session.active >= 0
+			&& session.active < int(session.files.size()))
+		{
+			// add_tab() on an already-present tab just makes it the active one.
+			if (auto v = view_for(session.files[size_t(session.active)].path))
+				editor_window->add_tab(v);
+		}
+		if (editor_window && editor_window->tab_count() == 0)
+		{
+			auto doc = std::make_shared<Document>();
+			editor_window->add_tab(
+				std::make_shared<View>(editor_window, doc, &lsp));
+		}
 	}
 
 	// Whenever there's any background work — a build or a live LSP session —
@@ -708,6 +736,9 @@ int main() //int argc, char* argv[])
 		if (!winmgr.handle_keyboard()) break;
 	} while (!quit);
 
+	// Cursor and scroll positions only change through editing/navigation,
+	// which doesn't re-snapshot; capture the final state now.
+	save_open_tabs();
 	lsp.shutdown();
 	Screen::cleanup();
 	return 0;

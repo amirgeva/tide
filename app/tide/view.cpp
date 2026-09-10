@@ -405,6 +405,21 @@ void View::draw(ScreenBuffer& buf) const
 	}
 }
 
+void View::set_view_position(Point cursor, Point scroll)
+{
+	if (!m_Document) return;
+	const int lines = std::max(1, int(m_Document->get_line_count()));
+	cursor.y = std::clamp(cursor.y, 0, lines - 1);
+	cursor.x = std::clamp(cursor.x, 0, int(m_Document->get_line(cursor.y).length()));
+	m_Cursor = cursor;
+	// The scroll may be anywhere within the document; ensure_cursor_visible
+	// then pulls it in only as far as needed to show the cursor, so the
+	// remembered viewport is kept whenever it still contains the cursor.
+	m_ScrollOffset.y = std::clamp(scroll.y, 0, lines - 1);
+	m_ScrollOffset.x = std::max(0, scroll.x);
+	ensure_cursor_visible();
+}
+
 void View::place_cursor() const
 {
 	const Rect area = m_Window->get_client_rect();

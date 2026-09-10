@@ -56,29 +56,68 @@ namespace ui_state
 		save_now();
 	}
 
+	Session get_session()
+	{
+		Session s;
+		auto& r = cached_root();
+		auto sub = r.get_child_optional("open_files");
+		if (!sub) return s;
+		for (const auto& kv : *sub)
+		{
+			OpenFile f;
+			if (kv.second.empty())
+			{
+				// Legacy entry: a bare path string.
+				f.path = fs::path(kv.second.get_value<std::string>());
+			}
+			else
+			{
+				f.path     = fs::path(kv.second.get<std::string>("path", ""));
+				f.cursor_x = kv.second.get<int>("cursor_x", 0);
+				f.cursor_y = kv.second.get<int>("cursor_y", 0);
+				f.scroll_x = kv.second.get<int>("scroll_x", 0);
+				f.scroll_y = kv.second.get<int>("scroll_y", 0);
+			}
+			if (!f.path.empty()) s.files.push_back(f);
+		}
+		s.active = r.get<int>("active_file", -1);
+		if (s.active >= int(s.files.size())) s.active = -1;
+		return s;
+	}
+
+	void set_session(const Session& s)
+	{
+		auto& r = cached_root();
+		r.erase("open_files");
+		pt::ptree arr;
+		for (const auto& f : s.files)
+		{
+			pt::ptree elem;
+			elem.put("path", f.path.string());
+			elem.put("cursor_x", f.cursor_x);
+			elem.put("cursor_y", f.cursor_y);
+			elem.put("scroll_x", f.scroll_x);
+			elem.put("scroll_y", f.scroll_y);
+			arr.push_back(std::make_pair("", elem));
+		}
+		r.add_child("open_files", arr);
+		r.put("active_file", s.active);
+		save_now();
+	}
+
 	std::vector<fs::path> get_open_files()
 	{
 		std::vector<fs::path> out;
-		auto& r = cached_root();
-		auto sub = r.get_child_optional("open_files");
-		if (!sub) return out;
-		for (const auto& kv : *sub)
-			out.push_back(fs::path(kv.second.get_value<std::string>()));
+		for (const auto& f : get_session().files)
+			out.push_back(f.path);
 		return out;
 	}
 
 	void set_open_files(const std::vector<fs::path>& files)
 	{
-		auto& r = cached_root();
-		r.erase("open_files");
-		pt::ptree arr;
+		Session s;
 		for (const auto& p : files)
-		{
-			pt::ptree elem;
-			elem.put("", p.string());
-			arr.push_back(std::make_pair("", elem));
-		}
-		r.add_child("open_files", arr);
-		save_now();
+			s.files.push_back(OpenFile{p});
+		set_session(s);
 	}
 }
