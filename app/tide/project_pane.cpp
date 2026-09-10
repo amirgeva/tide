@@ -352,9 +352,9 @@ void ProjectPane::handle_key(int key)
 		clear_search();
 		return;
 	}
-	// Any other navigation drops the match highlight but keeps the search
-	// text so Find Next can continue from the new position.
-	m_MatchLength = 0;
+	// Moving the selection by hand ends the search: the next typed character
+	// starts a fresh one rather than appending to the old text.
+	clear_search();
 
 	if (key == UP_K.value())
 	{

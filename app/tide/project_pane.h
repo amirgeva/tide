@@ -52,9 +52,10 @@ public:
 	// Type-to-find. Printable keys typed into the pane accumulate a search
 	// string; the selection jumps to the first visible item whose name
 	// starts with it (or, failing that, contains it). Backspace edits the
-	// string, Esc clears it. find_next() (Edit > Find Next / F3) moves to
-	// the following match, wrapping around. Returns false when nothing
-	// matches.
+	// string; Esc, Enter or any navigation key (arrows, Home/End, paging)
+	// ends the search so the next keystroke starts a new one. find_next()
+	// (Edit > Find Next / F3) moves to the following match, wrapping
+	// around. Returns false when nothing matches.
 	bool find_next();
 	const std::string& search_text() const { return m_Search; }
 	bool searching() const { return !m_Search.empty(); }
