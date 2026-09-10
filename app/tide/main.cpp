@@ -349,6 +349,8 @@ MenuPtr create_sample_menubar(WindowManager& winmgr, bool& quit_flag,
 
 	auto window_menu = std::make_shared<Menu>();
 	window_menu->set_title("Window");
+	add_item(window_menu, "&Next Pane", "window.next_pane", "F6",
+		[&winmgr]() { winmgr.activate_next_window(); });
 	add_item(window_menu, "&Close", "window.close", "Ctrl+W",
 		[&winmgr, save_open_tabs, show_msg, add_tab_for]() {
 			auto editor = winmgr.find_window("Editor");
@@ -469,7 +471,12 @@ static void setup_project_pane(WindowManager& winmgr, AddTabFor add_tab_for)
 		winmgr.add_left_pane(win, 25);
 		winmgr.screen_size_changed(Screen::get_size());
 		auto pane = std::make_shared<ProjectPane>(win, proj);
-		pane->set_on_open_file(add_tab_for);
+		// Opening a file from the tree hands focus to the editor so the user
+		// can start typing without switching panes manually.
+		pane->set_on_open_file([&winmgr, add_tab_for](const fs::path& p) {
+			add_tab_for(p);
+			winmgr.set_active_window("Editor");
+		});
 		win->add_tab(pane);
 	};
 

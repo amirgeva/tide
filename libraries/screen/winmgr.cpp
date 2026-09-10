@@ -63,6 +63,29 @@ WindowPtr WindowManager::find_window(const xstring& name) const
 	return find_window(m_Root, name);
 }
 
+void WindowManager::collect_windows(HierarchyNodePtr node, std::vector<WindowPtr>& out) const
+{
+	if (!node) return;
+	if (node->window) out.push_back(node->window);
+	for (auto& child : node->children)
+		collect_windows(child, out);
+}
+
+WindowPtr WindowManager::activate_next_window(int delta)
+{
+	std::vector<WindowPtr> windows;
+	collect_windows(m_Root, windows);
+	if (windows.empty()) return nullptr;
+	const int n = int(windows.size());
+	int cur = -1;
+	for (int i = 0; i < n; ++i)
+		if (windows[size_t(i)] == m_ActiveWindow) { cur = i; break; }
+	// No (or unknown) active window: treat "next" as the first pane.
+	int next = cur < 0 ? (delta >= 0 ? 0 : n - 1) : ((cur + delta) % n + n) % n;
+	m_ActiveWindow = windows[size_t(next)];
+	return m_ActiveWindow;
+}
+
 void WindowManager::add_left_pane(const WindowPtr& pane, int percentage)
 {
 	if (!pane) return;

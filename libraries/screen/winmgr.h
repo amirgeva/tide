@@ -48,6 +48,7 @@ private:
 
 	WindowPtr find_window(HierarchyNodePtr node, const xstring& name) const;
 	WindowPtr window_at(HierarchyNodePtr node, const Point& p) const;
+	void collect_windows(HierarchyNodePtr node, std::vector<WindowPtr>& out) const;
 	void draw_node(HierarchyNodePtr node, ScreenBuffer& buf) const;
 	void settle_modals();
 	void handle_mouse_event(MouseEvent e);
@@ -68,6 +69,12 @@ public:
 	{
 		m_ActiveWindow = find_window(name);
 	}
+	WindowPtr get_active_window() const { return m_ActiveWindow; }
+
+	// Move focus to the next (delta > 0) or previous (delta < 0) pane in
+	// layout order (left-to-right, top-to-bottom), wrapping around. Returns
+	// the newly active window, or null if the layout has no windows.
+	WindowPtr activate_next_window(int delta = 1);
 
 	// Modal stack: top is the currently-interactive modal. Lower entries
 	// remain visible (drawn under the top) but don't receive input.

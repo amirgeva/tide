@@ -88,3 +88,28 @@ TEST(WindowManagerTest, TakenCompletionCallbackSurvivesPopModal)
     EXPECT_FALSE(manager.top_modal());
 }
 
+TEST(WindowManagerTest, ActivateNextWindowCyclesPanesInLayoutOrder)
+{
+    WindowManager manager;
+    auto editor = manager.find_window("Editor");
+    auto output = manager.find_window("Output");
+    ASSERT_TRUE(editor && output);
+    EXPECT_EQ(manager.get_active_window(), editor) << "Editor is active on startup";
+
+    EXPECT_EQ(manager.activate_next_window(), output);
+    EXPECT_EQ(manager.activate_next_window(), editor) << "wraps around";
+    EXPECT_EQ(manager.activate_next_window(-1), output) << "backwards wraps too";
+
+    // A left pane is inserted first in layout order: Project -> Editor -> Output.
+    auto project = std::make_shared<Window>("Project", Rect{0, 0, 0, 0});
+    manager.add_left_pane(project, 25);
+    manager.set_active_window(editor);
+    EXPECT_EQ(manager.activate_next_window(), output);
+    EXPECT_EQ(manager.activate_next_window(), project);
+    EXPECT_EQ(manager.activate_next_window(), editor);
+    EXPECT_EQ(manager.get_active_window(), editor);
+
+    // An active window that is not part of the layout falls back to the first pane.
+    manager.set_active_window(std::make_shared<Window>("Detached", Rect{0, 0, 0, 0}));
+    EXPECT_EQ(manager.activate_next_window(), project);
+}
